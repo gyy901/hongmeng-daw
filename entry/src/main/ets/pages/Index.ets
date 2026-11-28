@@ -5,11 +5,11 @@ import { promptAction } from '@kit.ArkUI';
 
 import { daw } from '../utils/DawEngine';
 import {
-  TrackInfo, TransportStateInfo, FxSettings,
   STATE_STOPPED, STATE_PLAYING, STATE_RECORDING, STATE_PAUSED,
   FX_COMPRESSOR, FX_DISTORTION, FX_CHORUS, FX_REVERB,
   TRACK_PALETTE, argbToString, formatTime, defaultFxSettings,
 } from '../model/Types';
+import { TrackInfo, TransportStateInfo, FxSettings } from 'libdaw_engine.so';
 import { AppSettings } from '../model/Settings';
 import { BpmDialog } from './BpmDialog';
 

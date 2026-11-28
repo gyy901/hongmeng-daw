@@ -1,53 +1,5 @@
-// Types.ets — 与 native 引擎对齐的数据类型（跨页面共享）
-
-export interface CompressorFx {
-  thresholdDb: number; // -60 ~ 0
-  ratio: number; // 1 ~ 20
-  makeupDb: number; // 0 ~ 24
-}
-
-export interface DistortionFx {
-  drive: number; // 0 ~ 1
-  mix: number; // 0 ~ 1
-}
-
-export interface ChorusFx {
-  rate: number; // Hz
-  depth: number; // 0 ~ 1
-  mix: number; // 0 ~ 1
-}
-
-export interface ReverbFx {
-  room: number; // 0 ~ 1
-  damp: number; // 0 ~ 1
-  mix: number; // 0 ~ 1
-}
-
-export interface FxSettings {
-  enabled: boolean[]; // [压缩, 失真, chorus, reverb]
-  comp: CompressorFx;
-  dist: DistortionFx;
-  chorus: ChorusFx;
-  reverb: ReverbFx;
-}
-
-export interface TrackInfo {
-  id: number;
-  name: string;
-  color: number; // ARGB
-  mute: boolean;
-  solo: boolean;
-  loop: boolean;
-  durationSec: number;
-  fx: FxSettings;
-}
-
-export interface TransportStateInfo {
-  state: number; // 0停止 1播放 2录音 3暂停
-  positionSec: number;
-  durationSec: number;
-  recordingTrackId: number;
-}
+// Types.ets — 常量与工具函数；数据类型以 libdaw_engine.so 的 d.ts 为唯一真相源
+import { FxSettings } from 'libdaw_engine.so';
 
 // 走带状态常量
 export const STATE_STOPPED: number = 0;

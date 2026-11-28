@@ -67,5 +67,6 @@
 1. 监听 FIFO 双时钟漂移：长时间录音偶发丢帧毛刺（v1 接受；后续可加自适应重采样）。
 2. 录音中暂停即提交录音，不支持"暂停后续录"。
 3. 无音轨删除/复制、无 WAV 导出、无音符级编辑。
-4. 签名未配置（见 docs/problems/待处理/HAP未签名无法直接安装.md）。
+4. 签名：签名构建只能在 DevEco IDE 内进行（IDE 私有加密的签名密码 CLI 无法解密，已完整调查）；模拟器安装 unsigned 包可直接 `hdc install`。见 docs/problems/已完成/HAP签名结论-CLI走IDE.md。
 5. 端到端测试待模拟器镜像下载（见 docs/problems/待处理/模拟器镜像未下载无法E2E.md）。
+6. ArkTS 类型以 `entry/src/main/cpp/types/libdaw_engine/Index.d.ts` 为唯一真相源，勿在 ets 内重复声明同名接口（会触发 arkts-no-structural-typing）。
