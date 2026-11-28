@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "多轨录音DAW入口模块"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "多轨录音DAW"
+    },
+    {
+      "name": "ability_desc",
+      "value": "多轨录音与实时效果主界面"
+    },
+    {
+      "name": "microphone_reason",
+      "value": "录音与实时监听需要使用麦克风"
+    }
+  ]
+}

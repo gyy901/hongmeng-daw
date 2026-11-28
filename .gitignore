@@ -1,0 +1,16 @@
+# 构建产物与工具缓存
+build/
+**/build/
+.cxx/
+**/.cxx/
+oh_modules/
+.hvigor/
+.idea/
+*.hsp
+# 本地测试凭证（严禁提交）
+testkey.md
+# hvigor 本地配置
+local.properties
+# 系统垃圾
+.DS_Store
+Thumbs.db

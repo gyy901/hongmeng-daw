@@ -1,0 +1,6 @@
+{
+  "name": "libdaw_engine.so",
+  "types": "./Index.d.ts",
+  "version": "1.0.0",
+  "description": "多轨录音DAW native引擎"
+}

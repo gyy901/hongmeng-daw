@@ -1,0 +1,71 @@
+# 项目架构
+
+> 本文档与代码同步维护，代码是唯一真相源头。最后更新：2026-11-28（v1.0.0）
+
+## 总览
+
+鸿蒙原生多轨录音 DAW：多轨录音、实时监听、实时效果（压缩/失真/Chorus/Reverb）、节拍器、音轨手势管理。UI 用 ArkTS（ArkUI 声明式），音频引擎用 C++ + OHAudio C API，通过 NAPI 桥接。
+
+```
+┌────────────────────── ArkTS（entry/src/main/ets） ──────────────────────┐
+│ EntryAbility        引擎初始化(filesDir)、退后台自动保存                  │
+│ pages/Index         主页：音轨区(2×2/组, Swiper)、走带、播放条、倒计时     │
+│ pages/SettingsPage  设置：倒计时秒数/主题/当前输入设备                    │
+│ pages/BpmDialog     BPM 调整弹窗                                        │
+│ model/Types         引擎数据类型/色板/时间格式化                          │
+│ model/Settings      Preferences 持久化(countdown/theme/bpm)              │
+│ model/Theme         四套主题色，AppStorage 全局生效                       │
+└───────────────▲────────────────────────────────────────────────────────┘
+                │ NAPI（libdaw_engine.so，nm_modname="daw_engine"）
+┌───────────────▼───────────── C++（entry/src/main/cpp） ────────────────┐
+│ napi_init.cpp      19 个导出函数（init/走带/音轨属性/效果/持久化…）        │
+│ engine/daw_engine  引擎单例：OHAudio 渲染+采集流、走带状态机、混音、       │
+│                    节拍器调度、监听 FIFO、项目二进制持久化(.dawproj)       │
+│ engine/track       音轨：L/R 浮点缓冲（时间轴对齐）、元数据、MixInto        │
+│ engine/effects     效果链：压缩→失真→chorus→reverb（每轨独立一条）         │
+│ engine/ring_buffer 监听路径 SPSC 环形缓冲                                 │
+│ types.h            采样率 48k/双声道/F32、枚举、参数结构                  │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+## 音频引擎要点
+
+- **渲染流常开**：`OH_AudioRenderer` 初始化后即 Start（10ms/480 帧回调）。停止/暂停时输出静音；保证录音监听低延迟。
+- **走带状态机**：`Stopped → (长按录音键) Recording → (短按) Paused → (短按) Playing`；播放到主时长末自动停。
+- **播放头**：`playheadFrames_` 由渲染回调独占推进（double 帧数），UI 通过 `getState()` 轮询（33ms）。
+- **录音**：`OH_AudioCapturer`(MIC) 回调 → 写入录音轨缓冲（从播放头起对齐追加，重录先清空）+ 推入监听 FIFO。录音轨不参与回放混音，避免自激。
+- **监听**：渲染线程从 FIFO 取帧 → 过录音轨效果链 → 混入主输出。FIFO 欠载输出静音、满则丢旧帧（容忍采集/回放双时钟漂移，v1 已知限制）。
+- **混音规则**：Solo 优先；Mute 排除；播放模式=播完即止 / 循环（帧取模）。每轨先单独经效果链再累加。
+- **效果链**：压缩（RMS 包络+软膝）、失真（tanh 软削波）、Chorus（双 LFO 调制延迟）、Reverb（Schroeder 4 梳状+2 全通），顺序处理。
+- **节拍器**：按播放头+ BPM 计算拍点，1000Hz（重拍）/600Hz 40ms 指数衰减正弦。
+- **并发**：控制面统一 `engineMutex_`（渲染回调也持有，临界区极短）；持久化置 `ioBusy_` 让渲染走静音旁路；元数据有独立 `metaMutex_`。
+- **持久化**：`<filesDir>/daw_project/project.dawproj`（magic+版本+逐轨元数据+交错 PCM，小端二进制）。`Init` 自动加载，`onBackground` 自动保存。
+
+## 目录结构
+
+| 路径 | 说明 |
+| --- | --- |
+| `AppScope/` | 应用级配置与图标 |
+| `entry/src/main/cpp/` | native 引擎与 NAPI（详见 cpp/README.md） |
+| `entry/src/main/ets/` | ArkTS UI（详见 entry 内目录） |
+| `entry/src/main/resources/` | 图标/颜色/字符串/main_pages |
+| `docs/` | 计划/跟踪/问题/参考文档 |
+| `tools/upload_r2.js` | R2（S3 SigV4）上传脚本，凭证走环境变量 |
+| `build-profile.json5` | hvigor 工程配置（product: HarmonyOS 26.0.1） |
+| `hvigor/`, `hvigorfile.ts`, `oh-package.json5` | hvigor 6.26 / ohpm 配置 |
+
+## 构建注意
+
+- **项目路径必须纯 ASCII**：hvigor 校验工程路径字符集，`F:\编程文件\鸿蒙daw` 无法直接构建。当前方案是构建副本目录 `C:\hl_daw`（robocopy 同步源码后构建，产物拷回）。 junction 会因 realpath 解析失效，必须真实拷贝。
+- SDK 路径：`DEVECO_SDK_HOME=C:\Program Files\Huawei\DevEco Studio\sdk`；hvigor 用 DevEco 自带 node 运行 `tools/hvigor/bin/hvigorw.js --no-daemon assembleHap`。
+- ABI：arm64-v8a + x86_64（覆盖真机与模拟器）。
+- C++17（`std::clamp` 等依赖）。
+- hilog 宏名是 `OH_LOG_Print`（该 SDK 无 `OH_LOG_PRINT`）；NAPI 无 `NAPI_CALL`/`DECLARE_NAPI_FUNCTION` 宏（自行定义/展开）。
+
+## 已知限制 / 后续规划
+
+1. 监听 FIFO 双时钟漂移：长时间录音偶发丢帧毛刺（v1 接受；后续可加自适应重采样）。
+2. 录音中暂停即提交录音，不支持"暂停后续录"。
+3. 无音轨删除/复制、无 WAV 导出、无音符级编辑。
+4. 签名未配置（见 docs/problems/待处理/HAP未签名无法直接安装.md）。
+5. 端到端测试待模拟器镜像下载（见 docs/problems/待处理/模拟器镜像未下载无法E2E.md）。

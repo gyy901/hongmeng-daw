@@ -1,0 +1,11 @@
+{
+  "modelVersion": "6.0.0",
+  "name": "hongmengdaw",
+  "version": "1.0.0",
+  "description": "多轨录音DAW：实时监听 + 实时效果（压缩/失真/chorus/reverb）",
+  "main": "",
+  "author": "",
+  "license": "Apache-2.0",
+  "dependencies": {},
+  "devDependencies": {}
+}

@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "多轨录音DAW入口模块（UI + native引擎桥接）",
+  "main": "",
+  "author": "",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "libdaw_engine.so": "file:./src/main/cpp/types/libdaw_engine"
+  }
+}

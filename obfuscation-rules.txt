@@ -1,0 +1,4 @@
+# 默认混淆规则（当前 release 未启用混淆，保留文件占位）
+-enable-property-obfuscation
+-enable-toplevel-obfuscation
+-enable-filename-obfuscation
