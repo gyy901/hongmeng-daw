@@ -1,6 +1,6 @@
 # 音轨 Mute/Solo 互斥与选中延迟优化方案
 
-> 状态：**实施中**（用户已批准开工，按推荐路线执行）
+> 状态：**待验收**（M-A + S-I + S-II 三项均已实施并真机验证通过，待开发者复验手感后归档已完成）
 > 日期：2026-11-29
 >
 > **决策记录**（2026-11-29，用户批复"开工"，采纳推荐项）：
@@ -152,3 +152,16 @@ ArkUI 默认盒模型等价于 CSS `border-box`：设置的 width/height 包含�
 - [ForEach 渲染控制（diff 只认 key 的机制）](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/arkts-rendering-control-foreach)
 - [状态管理 V2：@ObservedV2 与 @Trace](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/arkts-new-observedv2-and-trace)
 - [状态管理 V2：@ComponentV2 与 @Local](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/arkts-new-local)
+
+## 9. 实施记录（2026-11-29，全部完成）
+
+| 轮次 | 内容 | 提交 | 验证 |
+| --- | --- | --- | --- |
+| 第一轮 M-A+S-I | 引擎互斥 + LoadProject 归一化；单击立即选中（删 290ms 定时器）；常驻 2px 边框零重排；toast 仅选择变化时弹；onCardClick 调试日志 | f2959e6 | 真机 E2E 8 项全通过 |
+| 第二轮 S-II | TrackVM（@ObservedV2+@Trace）+ syncVMs 就地同步 + syncSelectionFlags 镜像 + key 回归稳定身份（`t${id}` / 成员签名）+ tick 去 buildPages | 本轮提交 | 真机回归 10 项全通过（含录音新轨/改名/删除/存载） |
+
+要点：
+- "字变小"根因（border-box 内容区挤压）与"不跟手"主因（290ms 判定延迟）均已消除；选中/属性变化不再整页重建，录音期周期重建一并消除。
+- V1 `@Component` 页面 + `@ObservedV2` 类 + @Builder 读取的组合真机验证可用，未引入 @ComponentV2 子组件。
+- 测试工具结论：真机双击用例用 `uinput -T`（150~230ms 间隔可控）；`uitest uiInput doubleClick` 实测间隔 307ms 超 280ms 窗口；`uitest uiInput click` 坐标须全分辨率截图裁剪校准。
+- 实施报告见 `docs/tracking/音轨Mute-Solo互斥与选中即时化报告.md` 与 `docs/tracking/音轨列表V2状态管理改造报告.md`。

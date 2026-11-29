@@ -12,6 +12,7 @@ import {
 } from '../model/Types';
 import { TrackInfo, TransportStateInfo, FxSettings } from 'libdaw_engine.so';
 import { AppSettings } from '../model/Settings';
+import { TrackVM } from '../model/TrackVM';
 import { BpmDialog } from './BpmDialog';
 
 const MIC_PERMISSIONS: Permissions[] = ['ohos.permission.MICROPHONE'];
@@ -20,8 +21,8 @@ const MIC_PERMISSIONS: Permissions[] = ['ohos.permission.MICROPHONE'];
 const LOG_DOMAIN: number = 0x3200;
 const LOG_TAG: string = 'DawUI';
 
-// 音轨槽位：TrackInfo 或 null（空位）
-type TrackSlot = TrackInfo | null;
+// 音轨槽位：TrackVM（V2 观测视图模型）或 null（空位）
+type TrackSlot = TrackVM | null;
 
 @CustomDialog
 struct TrackEditDialog {
@@ -333,7 +334,9 @@ struct Index {
   @StorageProp('bpm') bpm: number = 120;
 
   // ---- 状态 ----
-  @State tracks: TrackInfo[] = [];
+  // vms 为音轨数据源：轮询按 id 就地更新 @Trace 字段（直通通知对应卡片），
+  // 不换对象引用；trackPages 仅承载分页结构，外层 ForEach key 只含成员签名
+  @State vms: TrackVM[] = [];
   @State trackPages: TrackSlot[][] = [[]];
   @State playState: number = STATE_STOPPED;
   @State posSec: number = 0;
@@ -409,10 +412,9 @@ struct Index {
     const st: TransportStateInfo = daw.getState();
     this.playState = st.state;
     if (this.recordingTrackId !== st.recordingTrackId) {
-      // 录音轨变化（开始/结束）：REC 标记与边框由音轨卡片 key 携带，
-      // 需重建 trackPages 引用才会驱动外层 ForEach 重估 key
+      // 录音轨变化（开始/结束）：REC 标记走 VM 镜像直通通知，不再依赖 key 重建
       this.recordingTrackId = st.recordingTrackId;
-      this.buildPages();
+      this.syncSelectionFlags();
     }
     if (!this.scrubbing) {
       this.posSec = st.positionSec;
@@ -425,15 +427,60 @@ struct Index {
   }
 
   refreshTracks(): void {
-    this.tracks = daw.getTracks();
+    this.syncVMs(daw.getTracks());
     this.buildPages();
+    this.syncSelectionFlags();
     this.logTracksDebug();
+  }
+
+  // 引擎 TrackInfo → 就地同步进既有 VM（按 id 匹配）：新增轨建 VM、删除轨清 VM。
+  // VM 对象引用保持稳定，@Trace 字段变化由 V2 观测直通通知对应卡片，不经 ForEach 重建
+  syncVMs(infos: TrackInfo[]): void {
+    for (const info of infos) {
+      let vm = this.findVM(info.id);
+      if (vm === undefined) {
+        vm = new TrackVM(info.id);
+        this.vms.push(vm); // @State 数组 push/splice 可观测，成员变化驱动分页重建
+      }
+      vm.syncFrom(info);
+    }
+    for (let i = this.vms.length - 1; i >= 0; i--) {
+      const id: number = this.vms[i].id;
+      let found: boolean = false;
+      for (const info of infos) {
+        if (info.id === id) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        this.vms.splice(i, 1);
+      }
+    }
+  }
+
+  findVM(id: number): TrackVM | undefined {
+    for (const vm of this.vms) {
+      if (vm.id === id) {
+        return vm;
+      }
+    }
+    return undefined;
+  }
+
+  // selected/recording 镜像进 VM：卡片边框与 REC 标记读 VM 字段，
+  // @Trace 直通通知，选中/录音切换只重绘对应卡片，不再整页重建
+  syncSelectionFlags(): void {
+    for (const vm of this.vms) {
+      vm.selected = vm.id === this.selectedTrackId;
+      vm.recording = vm.id === this.recordingTrackId;
+    }
   }
 
   // 调试：音轨列表刷新自检（签名变化时打印一次，避免每 266ms 刷屏）
   // 过滤：hilog | grep -E "DawEngine|DawNapi|DawUI"
   logTracksDebug(): void {
-    const n: number = this.tracks.length;
+    const n: number = this.vms.length;
     const pages: number = this.trackPages.length;
     const sig: string = `${n}|${pages}|${this.selectedTrackId}|${this.recordingTrackId}`;
     if (sig === this.lastTracksSig) {
@@ -442,7 +489,7 @@ struct Index {
     this.lastTracksSig = sig;
     let first: string = 'none';
     if (n > 0) {
-      first = `id=${this.tracks[0].id} dur=${this.tracks[0].durationSec.toFixed(1)}`;
+      first = `id=${this.vms[0].id} dur=${this.vms[0].durationSec.toFixed(1)}`;
     }
     hilog.info(LOG_DOMAIN, LOG_TAG,
       'refreshTracks n=%{public}d pages=%{public}d sel=%{public}d rec=%{public}d first[%{public}s]',
@@ -454,16 +501,16 @@ struct Index {
     this.trackPollCount = 0;
   }
 
-  // 一组 4 轨，不足补空位
+  // 一组 4 轨，不足补空位（仅分页结构；成员变化时外层 ForEach 按成员签名重建）
   buildPages(): void {
     const pages: TrackSlot[][] = [];
-    const count: number = this.tracks.length;
+    const count: number = this.vms.length;
     const pageCount: number = Math.max(1, Math.ceil(count / 4));
     for (let p = 0; p < pageCount; p++) {
       const slots: TrackSlot[] = [];
       for (let i = 0; i < 4; i++) {
         const idx: number = p * 4 + i;
-        slots.push(idx < count ? this.tracks[idx] : null);
+        slots.push(idx < count ? this.vms[idx] : null);
       }
       pages.push(slots);
     }
@@ -577,7 +624,7 @@ struct Index {
 
   // ---------------- 音轨手势 ----------------
 
-  onCardClick(t: TrackInfo): void {
+  onCardClick(t: TrackVM): void {
     const now: number = Date.now();
     const tapInterval: number = t.id === this.lastTapTrackId ? now - this.lastTapTime : -1;
     if (t.id === this.lastTapTrackId && tapInterval < 280) {
@@ -599,14 +646,14 @@ struct Index {
       this.lastTapTrackId = t.id;
       if (this.selectedTrackId !== t.id) {
         this.selectedTrackId = t.id;
-        // 选中态由卡片 key 携带，重建 trackPages 引用以驱动外层 ForEach 更新
-        this.buildPages();
+        // 选中标记镜像进 VM：新旧两张卡边框直通更新，零节点重建
+        this.syncSelectionFlags();
         promptAction.showToast({ message: '已选中音轨，长按录音键将重录此轨' });
       }
     }
   }
 
-  onCardLongPress(t: TrackInfo): void {
+  onCardLongPress(t: TrackVM): void {
     this.editTrackId = t.id;
     this.editName = t.name;
     this.editColor = t.color;
@@ -614,7 +661,7 @@ struct Index {
     this.editDialogCtl.open();
   }
 
-  onCardPan(t: TrackInfo, offsetY: number): void {
+  onCardPan(t: TrackVM, offsetY: number): void {
     if (offsetY > 30) {
       daw.setTrackMute(t.id, !t.mute);
     } else if (offsetY < -30) {
@@ -683,7 +730,7 @@ struct Index {
               .fontColor(argbToString(t.color))
               .opacity(0.28)
           }
-          if (this.recordingTrackId === t.id) {
+          if (t.recording) {
             Text('● REC')
               .fontSize(11).fontColor(this.themeRecord)
               .fontWeight(FontWeight.Bold)
@@ -696,10 +743,11 @@ struct Index {
       .backgroundColor(this.themeCard)
       .border({
         // 常驻 2px 边框只切颜色（透明↔蓝/红）。ArkUI 盒模型下 border 挤占内容区，
-        // 宽度 0↔2 变化会让选中时卡片内容重排（观感"字变小"）；恒定宽度则零重排
+        // 宽度 0↔2 变化会让选中时卡片内容重排（观感"字变小"）；恒定宽度则零重排。
+        // 选中/录音标记读 VM @Trace 字段：变化直通通知本卡片，不经 ForEach 重建
         width: 2,
-        color: this.recordingTrackId === t.id ? this.themeRecord :
-          (this.selectedTrackId === t.id ? this.themePrimary : Color.Transparent),
+        color: t.recording ? this.themeRecord :
+          (t.selected ? this.themePrimary : Color.Transparent),
       })
       .onClick(() => {
         this.onCardClick(t);
@@ -814,7 +862,9 @@ struct Index {
                 if (t === null) {
                   return `empty_${pi}_${si}`;
                 }
-                return `t${t.id}_${t.mute ? 1 : 0}${t.solo ? 1 : 0}${t.loop ? 1 : 0}_${t.name}_${t.color}_${t.durationSec.toFixed(1)}_${this.selectedTrackId === t.id ? 1 : 0}_${this.recordingTrackId === t.id ? 1 : 0}`;
+                // 稳定身份 key：属性/选中/录音态不再拼入 key，由 VM @Trace 直通通知，
+                // 卡片节点保持稳定不重建
+                return `t${t.id}`;
               })
             }
             .columnsTemplate('1fr 1fr')
@@ -825,19 +875,15 @@ struct Index {
             .width('100%')
             .height('100%')
           }, (page: TrackSlot[], pi: number) => {
-            // 【关键】key 必须携带页面全量内容签名：
-            // 旧写法 `page${pi}_${page.length}` 恒为 page0_4（补空槽使 length 恒 4），
-            // ArkUI ForEach 的 diff 只认 key，key 不变则 itemGenerator 不重跑、
-            // 内层拿到的永远是首次创建的旧数组 —— 音轨区 UI 冻结在首次快照
-            // （表现为：录音新增轨/属性变化后列表不更新）。
-            // selected/rec 也拼入：二者变化时经 buildPages() 重建引用驱动 diff。
-            const sig: string = page.map((t: TrackSlot) => {
-              if (t === null) {
-                return 'e';
-              }
-              return `${t.id}.${t.mute ? 1 : 0}${t.solo ? 1 : 0}${t.loop ? 1 : 0}.${t.name}.${t.color}.${t.durationSec.toFixed(1)}`;
+            // 页 key 只含成员签名（轨 id 序列）：仅在轨增删/分页结构变化时页面重建。
+            // 属性与选中/录音态全部走 VM @Trace 直通通知，不再拼入 key。
+            // 历史注：旧写法 `page${pi}_${page.length}` 恒为 page0_4 曾致 UI 冻结在
+            // 首次快照，上一轮改拼全量内容签名强制整页重建修复 —— 二者均已被
+            // V2 观测方案（TrackVM + 稳定 key）取代，正确性与更新粒度兼得。
+            const ids: string = page.map((t: TrackSlot) => {
+              return t === null ? 'e' : `${t.id}`;
             }).join('_');
-            return `page${pi}_${sig}_${this.selectedTrackId}_${this.recordingTrackId}`;
+            return `page${pi}_${ids}`;
           })
         }
         .indicator(false)
