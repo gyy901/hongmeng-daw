@@ -126,6 +126,26 @@ int64_t ElapsedMs(const std::chrono::steady_clock::time_point& start) {
                std::chrono::steady_clock::now() - start)
         .count();
 }
+
+int64_t SteadyMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+int32_t ElapsedUs(const std::chrono::steady_clock::time_point& start) {
+    return static_cast<int32_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now() - start)
+                                    .count());
+}
+
+// 原子取最大（回调耗时峰值统计，非精确竞争安全即可）
+void UpdateMaxUs(std::atomic<int32_t>& slot, int32_t us) {
+    int32_t cur = slot.load(std::memory_order_relaxed);
+    while (us > cur &&
+           !slot.compare_exchange_weak(cur, us, std::memory_order_relaxed)) {
+    }
+}
 } // namespace
 
 Engine& Engine::Instance() {
@@ -226,7 +246,7 @@ bool Engine::SetupCapturer() {
 
 void Engine::TeardownCapturer() {
     // 两阶段：持锁仅摘除（recId=-1 使回调在加锁前早退），锁外 stop/release。
-    // Release 会 join 回调线程，而回调需 engineMutex_，持锁 join 必死锁。
+    // Release 会 join 回调线程；采集回调只持 recMutex_（极短），持锁 join 才安全。
     OH_AudioCapturer* cap = nullptr;
     {
         std::lock_guard<std::mutex> lk(engineMutex_);
@@ -238,7 +258,18 @@ void Engine::TeardownCapturer() {
         OH_AudioCapturer_Stop(cap);
         OH_AudioCapturer_Release(cap);
     }
+    recTrack_.store(nullptr); // join 完成后再清指针，采集回调生命周期已结束
+    captureInCb_.store(false);
     monitorFifo_.Clear();
+    if (perfStartMs_.load() != 0) {
+        PerfReport(); // 录音结束输出性能汇总（常驻调试）
+        perfStartMs_.store(0);
+    }
+    if (growWorker_.joinable()) {
+        growQuit_.store(true);
+        growWorker_.join(); // 等在途扩容三段式完成（≤一次前缀拷贝时长）
+        growQuit_.store(false);
+    }
 }
 
 // ---------------- 走带控制 ----------------
@@ -265,13 +296,18 @@ bool Engine::StartRecording(int32_t trackId) {
     // 清空并按当前播放头对齐（从播放头位置开始录，与前轨对齐叠加）
     int64_t head = static_cast<int64_t>(playheadFrames_.load());
     target->ClearAndPad(head);
+    // 预留 60s 容量：起步阶段采集回调零扩容（配合 AppendInterleaved 大块增长，
+    // 重分配停顿从"每 10ms 一次"降到分钟级一次，且只持 recMutex_ 不影响渲染）
+    target->ReserveFrames(head + kSampleRate * 60);
     recordingTrackId_.store(target->Id());
+    recTrack_.store(target); // 采集回调免锁查找（录音中 DeleteTrack 被拒绝，指针生命周期安全）
     monitorFifo_.Clear();
 
     if (capturer_ == nullptr) {
         if (!SetupCapturer()) {
             // 生成失败 capturer_ 为 null，无需 stop/release；不可持锁调 TeardownCapturer
             recordingTrackId_.store(-1);
+            recTrack_.store(nullptr);
             monitorFifo_.Clear();
             ENGINE_LOG("StartRecording: %{public}s", lastError_.c_str());
             return false;
@@ -280,8 +316,15 @@ bool Engine::StartRecording(int32_t trackId) {
     OH_AudioCapturer_Start(capturer_);
     lastClickBeat_ = -1;
     state_.store(TransportState::kRecording);
-    ENGINE_LOG("StartRecording: track=%{public}d head=%{public}lld",
-               target->Id(), static_cast<long long>(head));
+    PerfStart(head);
+    // 扩容 worker：本轮录音会话内待命，TeardownCapturer join
+    growQuit_.store(false);
+    if (!growWorker_.joinable()) {
+        growWorker_ = std::thread([this] { GrowLoop(); });
+    }
+    ENGINE_LOG("StartRecording: track=%{public}d head=%{public}lld monitor=%{public}d",
+               target->Id(), static_cast<long long>(head),
+               monitorEnabled_.load() ? 1 : 0);
     return true;
 }
 
@@ -372,6 +415,8 @@ TransportInfo Engine::GetTransport() {
 
 std::vector<TrackMeta> Engine::GetTracks() {
     std::lock_guard<std::mutex> lk(engineMutex_);
+    // frames/durationSec 需与采集回调的追加互斥（追加只持 recMutex_，锁序 engine→rec）
+    std::lock_guard<std::mutex> rlk(recMutex_);
     std::vector<TrackMeta> out;
     out.reserve(tracks_.size());
     for (Track* t : tracks_) {
@@ -449,6 +494,38 @@ bool Engine::SetTrackEffect(int32_t id, int32_t effectType, bool enabled,
     return true;
 }
 
+bool Engine::DeleteTrack(int32_t id) {
+    {
+        std::lock_guard<std::mutex> lk(engineMutex_);
+        // 录音活动期拒绝删除：采集回调经 recTrack_ 直接持有该轨指针（追加时只持
+        // recMutex_，不持本锁），录音未完全结束（含回调/扩容拷贝在途）时删除会
+        // use-after-free
+        if (recordingTrackId_.load() >= 0 || capturer_ != nullptr ||
+            captureInCb_.load() || growBusy_.load()) {
+            lastError_ = "录音过程中无法删除音轨";
+            ENGINE_LOG("DeleteTrack: rejected id=%{public}d (recording)", id);
+            return false;
+        }
+        for (auto it = tracks_.begin(); it != tracks_.end(); ++it) {
+            if ((*it)->Id() == id) {
+                delete (*it)->fx;
+                delete *it;
+                tracks_.erase(it);
+                ENGINE_LOG("DeleteTrack: id=%{public}d remain=%{public}zu",
+                           id, tracks_.size());
+                return true;
+            }
+        }
+    }
+    lastError_ = "音轨不存在";
+    return false;
+}
+
+void Engine::SetMonitorEnabled(bool enabled) {
+    monitorEnabled_.store(enabled);
+    ENGINE_LOG("SetMonitorEnabled: %{public}s", enabled ? "on" : "off");
+}
+
 void Engine::SetMetronome(bool enabled, double bpm) {
     metronomeOn_.store(enabled);
     bpm_.store(bpm < 40.0 ? 40.0 : (bpm > 300.0 ? 300.0 : bpm));
@@ -495,6 +572,9 @@ void Engine::RenderBlock(float* interleaved, int32_t frames) {
         return;
     }
 
+    // 性能自检：混音耗时峰值（录音期间由采集回调周期性汇总输出）
+    const auto mixStart = std::chrono::steady_clock::now();
+
     // 控制操作均为短临界区；持久化经 ioBusy 旁路输出静音
     std::lock_guard<std::mutex> lk(engineMutex_);
     const int32_t recId = recordingTrackId_.load();
@@ -506,6 +586,7 @@ void Engine::RenderBlock(float* interleaved, int32_t frames) {
         playheadFrames_.store(static_cast<double>(masterDur));
         state_.store(TransportState::kStopped);
         std::memset(interleaved, 0, sizeof(float) * frames * kChannels);
+        UpdateMaxUs(perfMixMaxUs_, ElapsedUs(mixStart));
         ENGINE_LOG("Auto stop at end: playhead=%{public}lld",
                    static_cast<long long>(masterDur));
         return;
@@ -545,7 +626,8 @@ void Engine::RenderBlock(float* interleaved, int32_t frames) {
     }
 
     // 监听路径：录音轨实时信号 → 该轨效果链 → 混入主输出
-    if (recId >= 0) {
+    // monitorEnabled_ 默认关：内置麦克风+扬声器外放会产生回授啸叫，由设置页控制
+    if (recId >= 0 && monitorEnabled_.load()) {
         int32_t got = monitorFifo_.Read(monitorBuf_.data(), frames);
         if (got == frames) {
             float* mL = monitorProcL_.data();
@@ -577,6 +659,7 @@ void Engine::RenderBlock(float* interleaved, int32_t frames) {
 
     // 推进播放头
     playheadFrames_.store(static_cast<double>(head + frames));
+    UpdateMaxUs(perfMixMaxUs_, ElapsedUs(mixStart));
 }
 
 OH_AudioData_Callback_Result Engine::OnRenderWrite(OH_AudioRenderer* renderer,
@@ -600,17 +683,110 @@ void Engine::OnCapturerRead(OH_AudioCapturer* capturer, void* userData,
     if (recId < 0) {
         return;
     }
+    self->captureInCb_.store(true);
     float* data = static_cast<float*>(audioData);
-    // 1) 写入音轨缓冲（录音轨不参与回放混音，无并发读）
-    {
-        std::lock_guard<std::mutex> lk(self->engineMutex_);
-        Track* t = FindTrackLocked(self->tracks_, recId);
-        if (t != nullptr) {
+    // 1) 写入录音轨缓冲。走 recTrack_ 缓存指针（StartRecording 设置、TeardownCapturer
+    //    join 后清除，录音中 DeleteTrack 被拒绝 → 生命周期安全），追加只持 recMutex_：
+    //    扩容 memmove 停顿绝不阻塞渲染回调（历史 bug：曾持 engineMutex_ 且每回调
+    //    精确 reserve 重分配整段缓冲，导致播放头/计时持续落后墙钟）
+    Track* t = self->recTrack_.load();
+    if (t != nullptr) {
+        const auto appendStart = std::chrono::steady_clock::now();
+        {
+            std::lock_guard<std::mutex> lk(self->recMutex_);
             t->AppendInterleaved(data, frames);
         }
+        UpdateMaxUs(self->perfCapMaxUs_, ElapsedUs(appendStart));
     }
-    // 2) 推入监听 FIFO
-    self->monitorFifo_.Write(data, frames);
+    // 2) 监听关闭时不推 FIFO（默认关，防外放回授啸叫）
+    if (self->monitorEnabled_.load()) {
+        self->monitorFifo_.Write(data, frames);
+    }
+    self->captureInCb_.store(false);
+    // 3) 性能自检：每 300 次回调（约 3s）汇总一次
+    const int64_t cb = self->perfCbCount_.fetch_add(1) + 1;
+    if (cb % 300 == 0) {
+        self->PerfReport();
+    }
+}
+
+// ---------------- 录音性能自检 ----------------
+
+void Engine::PerfStart(int64_t head) {
+    perfStartHead_.store(head);
+    perfStartMs_.store(SteadyMs());
+    perfCbCount_.store(0);
+    perfMixMaxUs_.store(0);
+    perfCapMaxUs_.store(0);
+    perfLastUnder_.store(0);
+    perfLastOver_.store(0);
+}
+
+void Engine::PerfReport() {
+    const double wallSec =
+        static_cast<double>(SteadyMs() - perfStartMs_.load()) / 1000.0;
+    const double headSec =
+        (playheadFrames_.load() - static_cast<double>(perfStartHead_.load())) /
+        kSampleRate;
+    const double lagMs = (wallSec - headSec) * 1000.0;
+    uint32_t under = 0;
+    uint32_t over = 0;
+    if (renderer_ != nullptr) {
+        OH_AudioRenderer_GetUnderflowCount(renderer_, &under);
+    }
+    if (capturer_ != nullptr) {
+        OH_AudioCapturer_GetOverflowCount(capturer_, &over);
+    }
+    const uint32_t dUnder = under - perfLastUnder_.exchange(under);
+    const uint32_t dOver = over - perfLastOver_.exchange(over);
+    char buf[192];
+    std::snprintf(buf, sizeof(buf),
+                  "perf: wall=%.2fs head=%.2fs lag=%.1fms underrun=+%u "
+                  "overflow=+%u mixMax=%dus capMax=%dus fifo=%llu",
+                  wallSec, headSec, lagMs, dUnder, dOver, perfMixMaxUs_.load(),
+                  perfCapMaxUs_.load(),
+                  static_cast<unsigned long long>(monitorFifo_.Depth()));
+    ENGINE_LOG("%{public}s", buf);
+}
+
+// ---------------- 录音扩容 worker ----------------
+// 真机实测：录音轨扩容 memmove 随时长线性变长（60s≈124ms / 300s≈387ms），若在
+// 采集回调内执行会丢输入帧并连带阻塞渲染。改为后台线程三段式扩容：
+//   Phase1（持 recMutex_，µs）：冻结前缀起点、保证余量
+//   Phase2（无锁）：分配新缓冲 + 拷贝前缀（大块 memmove 在此，不碰音频线程）
+//   Phase3（持 recMutex_，µs）：补拷尾部 + O(1) 交换
+// 余量 <10s 触发，一次扩 +60s；AppendInterleaved 内保留锁内扩容兜底。
+
+void Engine::GrowLoop() {
+    while (!growQuit_.load()) {
+        Track* t = recTrack_.load();
+        if (t != nullptr && t->CapacityLeft(recMutex_) < kSampleRate * 10) {
+            growBusy_.store(true);
+            AsyncGrowOnce(t);
+            growBusy_.store(false);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+
+void Engine::AsyncGrowOnce(Track* t) {
+    const auto start = std::chrono::steady_clock::now();
+    const int64_t n0 = t->GrowBegin(recMutex_, kSampleRate * 2);
+    const size_t target =
+        static_cast<size_t>(t->ChannelCapacity()) + static_cast<size_t>(kSampleRate) * 60;
+    // reserve（mmap，无物理清零）+ resize(n0)（仅前缀区，随后被拷贝覆盖），
+    // 避免 vector(target) 对整个 target 零初始化的 92MB 级 memset 挤占内存带宽、
+    // 拖慢音频回调（真机实测 capMax 50ms / mixMax 20ms / lag +20ms 的成因）
+    std::vector<float> nl, nr;
+    nl.reserve(target);
+    nr.reserve(target);
+    nl.resize(static_cast<size_t>(n0));
+    nr.resize(static_cast<size_t>(n0));
+    t->GrowCopyPrefix(nl.data(), nr.data());
+    const int64_t newCap = t->GrowCommit(recMutex_, std::move(nl), std::move(nr));
+    ENGINE_LOG("AsyncGrow: prefix=%{public}lld newCap=%{public}lld ms=%{public}lld",
+               static_cast<long long>(n0), static_cast<long long>(newCap),
+               static_cast<long long>(ElapsedMs(start)));
 }
 
 void Engine::OnRenderInterrupt(OH_AudioRenderer* renderer, void* userData,
@@ -640,6 +816,9 @@ void Engine::OnCapturerError(OH_AudioCapturer* capturer, void* userData,
 
 bool Engine::SaveProject() {
     std::lock_guard<std::mutex> lk(engineMutex_);
+    // PCM 序列化期间与采集回调追加互斥（锁序 engine→rec）。
+    // 录音中退后台保存会短暂阻塞采集（与 v1 行为一致，v2 分块缓冲池根除）
+    std::lock_guard<std::mutex> rlk(recMutex_);
     lastError_.clear();
     ioBusy_.store(true);
     const auto saveStart = std::chrono::steady_clock::now();
@@ -708,6 +887,11 @@ bool Engine::SaveProject() {
 
 bool Engine::LoadProject() {
     std::lock_guard<std::mutex> lk(engineMutex_);
+    // 会 delete 全部音轨对象；录音/扩容拷贝在途时回收轨指针正被使用，必须拒绝
+    if (recordingTrackId_.load() >= 0 || capturer_ != nullptr || growBusy_.load()) {
+        lastError_ = "录音过程中无法加载项目";
+        return false;
+    }
     return LoadProjectLocked();
 }
 

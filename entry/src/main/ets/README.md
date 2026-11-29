@@ -3,11 +3,11 @@
 | 目录/文件 | 说明 |
 | --- | --- |
 | `entryability/EntryAbility.ets` | UIAbility 入口：`daw.init(filesDir)` 初始化引擎、加载设置、退后台自动保存项目 |
-| `pages/Index.ets` | 主页面：音轨区（Swiper 组切换 + 2×2 卡片）、全部音轨手势、走带按钮、播放条、倒计时遮罩、音轨编辑弹窗（名称/颜色/效果） |
-| `pages/SettingsPage.ets` | 设置页：录音倒计时 0~99s、四套颜色主题、当前录音输入设备（audio 路由管理器查询） |
+| `pages/Index.ets` | 主页面：音轨区（Swiper 组切换 + 2×2 卡片）、全部音轨手势、走带按钮、播放条、倒计时遮罩、音轨编辑弹窗（名称/颜色/效果/删除音轨） |
+| `pages/SettingsPage.ets` | 设置页：录音倒计时 0~99s、录音监听开关（默认关）、四套颜色主题、当前录音输入设备（audio 路由管理器查询） |
 | `pages/BpmDialog.ets` | 节拍器 BPM 调整弹窗（40~300，滑条+加减按钮） |
 | `model/Types.ets` | 与 native 对齐的接口、色板、时间格式化、默认效果参数 |
-| `model/Settings.ets` | Preferences 持久化（countdownSec/themeIndex/bpm）+ AppStorage 分发 |
+| `model/Settings.ets` | Preferences 持久化（countdownSec/themeIndex/bpm/monitorEnabled）+ AppStorage 分发 |
 | `model/Theme.ets` | 主题定义与 `applyTheme`（写入 AppStorage，全局响应） |
 | `utils/DawEngine.ets` | `libdaw_engine.so` 的导入转发 |
 

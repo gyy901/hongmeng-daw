@@ -6,7 +6,7 @@ OHAudio C API 实现的多轨录音引擎，经 NAPI 暴露给 ArkTS（模块名
 
 | 文件 | 说明 |
 | --- | --- |
-| `napi_init.cpp` | NAPI 桥接层：19 个导出函数（init/startRecording/play/pause/seek/getState/getTracks/setTrack*/setEffect/setMetronome/save/loadProject 等） |
+| `napi_init.cpp` | NAPI 桥接层：22 个导出函数（init/startRecording/play/pause/seek/getState/getTracks/setTrack*/setEffect/setMetronome/setMonitorEnabled/getMonitorEnabled/deleteTrack/save/loadProject 等） |
 | `types.h` | 常量（48kHz/立体声/F32/480 帧回调）、枚举（走带/播放模式/效果）、效果参数结构 |
 | `engine/daw_engine.h/.cpp` | 引擎单例：OHAudio 渲染/采集流、走带状态机、混音、节拍器、监听 FIFO、项目二进制持久化 |
 | `engine/track.h/.cpp` | 音轨：L/R 浮点缓冲（时间轴从 0 对齐）、元数据（互斥保护）、MixInto 混音 |
@@ -17,7 +17,9 @@ OHAudio C API 实现的多轨录音引擎，经 NAPI 暴露给 ArkTS（模块名
 ## 线程与锁
 
 - 渲染回调线程：混音 + 效果 + 节拍器 + 推进播放头（持 `engineMutex_`，临界区短）。
-- 采集回调线程：写录音轨缓冲 + 监听 FIFO（录音轨不参与回放混音，无并发读）。
+- 采集回调线程：经 `recTrack_` 缓存指针写录音轨缓冲（只持 `recMutex_`，与渲染锁解耦）+ 按监听开关推 FIFO。
+- 锁序约定：engineMutex_ → recMutex_（GetTracks/SaveProject）；采集回调只持 recMutex_，禁止反向嵌套。
+- 扩容 worker 线程（录音会话内待命）：三段式异步扩容（冻结前缀→无锁大拷贝→补尾+resize 后 swap），把随时长线性变长的大块 memmove 移出音频回调；录音活动期 DeleteTrack/LoadProject 拒绝（recTrack_/growBusy_ 生命周期保护）。
 - NAPI/UI 线程：控制操作统一走 `engineMutex_`；持久化置 `ioBusy_` 后渲染走静音旁路。
 - 元数据（名称/颜色/mute/solo/模式）独立 `metaMutex_`，读写各自加锁。
 

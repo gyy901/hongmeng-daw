@@ -40,6 +40,18 @@ public:
     void AppendInterleaved(const float* interleaved, int64_t frames);
     // 预留 frames 帧容量（项目加载前调用，避免向量反复重分配）
     void ReserveFrames(int64_t frames);
+
+    // ---- 异步扩容（录音扩容 worker 专用，三段式：大拷贝不持锁，不阻塞音频回调）----
+    // 写余量帧数（持 m 锁读取）
+    int64_t CapacityLeft(std::mutex& m) const;
+    // 单通道容量（帧）
+    int64_t ChannelCapacity() const { return static_cast<int64_t>(left_.capacity()); }
+    // Phase1（持 m 锁）：确保写余量 ≥ headroomFrames（不触发重分配），冻结前缀拷贝起点
+    int64_t GrowBegin(std::mutex& m, int64_t headroomFrames);
+    // Phase2（无锁！仅 worker 在 Begin→Commit 之间调用）：拷贝 [0, 起点) 到 dst
+    void GrowCopyPrefix(float* dstL, float* dstR) const;
+    // Phase3（持 m 锁）：拷尾 [起点, 末尾) 进新缓冲并交换；返回新容量（帧）
+    int64_t GrowCommit(std::mutex& m, std::vector<float>&& newL, std::vector<float>&& newR);
     // 清空并在开头补静音到 headFrames（重录/新轨对齐播放头用）
     void ClearAndPad(int64_t headFrames);
     // 读取一帧（播放线程）：idx 越界时按播放模式返回
@@ -77,6 +89,7 @@ private:
     EffectSettings settingsSnapshot_;
     std::vector<float> left_;
     std::vector<float> right_;
+    int64_t growFrom_ = -1; // 异步扩容冻结的拷贝起点；<0 表示无在途扩容
 };
 
 } // namespace daw

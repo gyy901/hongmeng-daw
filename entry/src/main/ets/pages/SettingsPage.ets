@@ -38,6 +38,7 @@ struct SettingsPage {
   @StorageProp('themeSubText') themeSubText: string = '#8E8E93';
   @StorageProp('countdownSec') countdownSec: number = 3;
   @StorageProp('themeIndex') themeIndex: number = 0;
+  @StorageProp('monitorEnabled') monitorEnabled: boolean = false;
   @State deviceInfo: string = '检测中…';
 
   aboutToAppear(): void {
@@ -126,6 +127,28 @@ struct SettingsPage {
               .fontSize(12).fontColor(this.themeSubText)
           }
           .width('100%')
+
+          this.sectionTitle('录音监听')
+          Row() {
+            Column() {
+              Text('录音时实时监听麦克风信号')
+                .fontSize(15).fontColor(this.themeText)
+              Text('默认关闭。内置麦克风+扬声器外放监听会回授啸叫，开启后建议佩戴耳机。')
+                .fontSize(12).fontColor(this.themeSubText)
+                .margin({ top: 4 })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.monitorEnabled })
+              .selectedColor(this.themePrimary)
+              .onChange((on: boolean) => {
+                AppSettings.setMonitorEnabled(on);
+              })
+          }
+          .width('100%')
+          .padding(14)
+          .borderRadius(12)
+          .backgroundColor(this.themeCard)
 
           this.sectionTitle('颜色主题')
           Column({ space: 10 }) {

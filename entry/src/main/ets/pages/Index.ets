@@ -31,6 +31,7 @@ struct TrackEditDialog {
   @Link editColor: number;
   @Link editFx: FxSettings;
   onSaved: () => void = () => {};
+  onDeleted: () => void = () => {};
 
   @StorageProp('themeCard') themeCard: string = '#1C1C22';
   @StorageProp('themeText') themeText: string = '#F2F2F7';
@@ -123,6 +124,36 @@ struct TrackEditDialog {
     }
     this.onSaved();
     this.controller.close();
+  }
+
+  // 删除音轨：二次确认后调引擎；录音中引擎会拒绝（toast 引擎错误信息）
+  confirmDelete(): void {
+    AlertDialog.show({
+      message: `确定删除"${this.editName === '' ? `音轨 ${this.editTrackId + 1}` : this.editName}"？删除后不可恢复。`,
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: '取消',
+        action: () => {},
+      },
+      secondaryButton: {
+        value: '删除',
+        fontColor: '#FF4D4F',
+        action: () => {
+          this.doDelete();
+        },
+      },
+    });
+  }
+
+  doDelete(): void {
+    const ok: boolean = daw.deleteTrack(this.editTrackId);
+    if (ok) {
+      this.controller.close();
+      this.onDeleted();
+    } else {
+      promptAction.showToast({ message: `无法删除：${daw.getLastError()}` });
+    }
   }
 
   build() {
@@ -265,6 +296,17 @@ struct TrackEditDialog {
               this.saveAll();
             })
         }.margin({ top: 14 })
+
+        Button('删除音轨')
+          .width('100%')
+          .fontSize(15)
+          .fontColor('#FF4D4F')
+          .backgroundColor(Color.Transparent)
+          .border({ width: 1, color: '#FF4D4F', radius: 24 })
+          .margin({ top: 10 })
+          .onClick(() => {
+            this.confirmDelete();
+          })
       }
       .padding(16)
       .width('100%')
@@ -325,6 +367,11 @@ struct Index {
       editColor: $editColor,
       editFx: $editFx,
       onSaved: (): void => {
+        this.refreshTracksNow();
+      },
+      onDeleted: (): void => {
+        // 被删音轨可能是当前选中轨，清除选中并刷新列表
+        this.selectedTrackId = -1;
         this.refreshTracksNow();
       },
     }),
@@ -692,6 +739,11 @@ struct Index {
         .onAction(() => {
           this.longPressJustFired = true;
           this.startRecordFlow();
+          // 长按抬手可能伴随一次合成 tap：只吞紧邻的一次；600ms 超时兜底复位，
+          // 否则其后第一次真实点击（如停录音）会被吞掉（真机实测 5 分钟内点停无效）
+          setTimeout(() => {
+            this.longPressJustFired = false;
+          }, 600);
         }),
       TapGesture()
         .onAction(() => {

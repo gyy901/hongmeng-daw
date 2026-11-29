@@ -56,6 +56,11 @@ public:
         writePos_.store(0);
     }
 
+    // 调试用：当前积压帧数（弱一致读）
+    uint64_t Depth() const {
+        return writePos_.load(std::memory_order_relaxed) - readPos_.load(std::memory_order_relaxed);
+    }
+
 private:
     int32_t cap_ = 0;
     uint64_t mask_ = 0;

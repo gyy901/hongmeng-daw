@@ -1,6 +1,6 @@
 # 项目架构
 
-> 本文档与代码同步维护，代码是唯一真相源头。最后更新：2026-11-29（ForEach key 修复 + 大项目加载修复）
+> 本文档与代码同步维护，代码是唯一真相源头。最后更新：2026-11-29（录音计时漂移修复 + 录音监听开关 + 删除音轨 + 包名对齐签名材料）
 
 ## 总览
 
@@ -33,12 +33,12 @@
 - **渲染流常开**：`OH_AudioRenderer` 初始化后即 Start（10ms/480 帧回调）。停止/暂停时输出静音；保证录音监听低延迟。
 - **走带状态机**：`Stopped → (长按录音键) Recording → (短按) Paused → (短按) Playing`；播放到主时长末自动停。
 - **播放头**：`playheadFrames_` 由渲染回调独占推进（double 帧数），UI 通过 `getState()` 轮询（33ms）。
-- **录音**：`OH_AudioCapturer`(MIC) 回调 → 写入录音轨缓冲（从播放头起对齐追加，重录先清空）+ 推入监听 FIFO。录音轨不参与回放混音，避免自激。
-- **监听**：渲染线程从 FIFO 取帧 → 过录音轨效果链 → 混入主输出。FIFO 欠载输出静音、满则丢旧帧（容忍采集/回放双时钟漂移，v1 已知限制）。
+- **录音**：`OH_AudioCapturer`(MIC) 回调 → 经 `recTrack_` 缓存指针写入录音轨缓冲（从播放头起对齐追加，重录先清空，起始预留 60s 容量）+ 按监听开关推入 FIFO。录音轨不参与回放混音，避免自激。容量不足由扩容 worker 线程异步扩容（见下）。
+- **监听**：默认关闭（内置麦克风+扬声器外放会回授啸叫），设置页开关（`monitorEnabled`，Preferences 持久化）实时生效；开启后渲染线程从 FIFO 取帧 → 过录音轨效果链 → 混入主输出。FIFO 欠载输出静音、满则丢旧帧（容忍采集/回放双时钟漂移，v1 已知限制）。
 - **混音规则**：Solo 优先；Mute 排除；播放模式=播完即止 / 循环（帧取模）。每轨先单独经效果链再累加。
 - **效果链**：压缩（RMS 包络+软膝）、失真（tanh 软削波）、Chorus（双 LFO 调制延迟）、Reverb（Schroeder 4 梳状+2 全通），顺序处理。
 - **节拍器**：按播放头+ BPM 计算拍点，1000Hz（重拍）/600Hz 40ms 指数衰减正弦。
-- **并发**：控制面统一 `engineMutex_`（渲染回调也持有，临界区极短）；持久化置 `ioBusy_` 让渲染走静音旁路；元数据有独立 `metaMutex_`。
+- **并发**：控制面统一 `engineMutex_`（渲染回调也持有，临界区极短）；录音轨 PCM 追加持专用 `recMutex_`（与渲染锁解耦，锁序恒为 engine→rec）；采集回调经 `recTrack_` 原子指针直取录音轨，录音活动期 `DeleteTrack`/`LoadProject` 拒绝执行；持久化置 `ioBusy_` 让渲染走静音旁路；元数据有独立 `metaMutex_`。
 - **持久化**：`<filesDir>/daw_project/project.dawproj`（magic+版本+逐轨元数据+交错 PCM，小端二进制）。`Init` 自动加载，`onBackground` 自动保存。
 
 ## 目录结构
@@ -59,6 +59,7 @@
 - **项目路径必须纯 ASCII**：hvigor 校验工程路径字符集，`F:\编程文件\鸿蒙daw` 无法直接构建。当前方案是构建副本目录 `C:\hl_daw`（robocopy 同步源码后构建，产物拷回）。 junction 会因 realpath 解析失效，必须真实拷贝。
 - SDK 路径：`DEVECO_SDK_HOME=C:\Program Files\Huawei\DevEco Studio\sdk`；hvigor 用 DevEco 自带 node 运行 `tools/hvigor/bin/hvigorw.js --no-daemon assembleHap`。
 - ABI：arm64-v8a + x86_64（覆盖真机与模拟器）。
+- **包名必须与签名 profile 匹配**：调试 profile 绑定 `com.gyy.daw`（IDE 生成，见 ~/.ohos/config/*.p7b），AppScope/app.json5 必须一致，否则 `hdc/bm install` 报成功但包实际不存在（docs/problems/已完成/HAP安装报成功但包不存在-签名profile包名不匹配.md）。安装后以 `bm dump -n com.gyy.daw` 验证。
 - C++17（`std::clamp` 等依赖）。
 - hilog 宏名是 `OH_LOG_Print`（该 SDK 无 `OH_LOG_PRINT`）；NAPI 无 `NAPI_CALL`/`DECLARE_NAPI_FUNCTION` 宏（自行定义/展开）。
 
@@ -68,9 +69,11 @@ domain `0x3200`，过滤：`hilog -x | grep -E "DawEngine|DawNapi|DawUI"`
 
 | Tag | 来源 | 内容 |
 | --- | --- | --- |
-| `DawEngine` | C++ 引擎 | StartRecording/StopRecording/Init/LoadProject（含耗时 ms）/SaveProject（含耗时 ms）/Auto stop/中断与错误 |
+| `DawEngine` | C++ 引擎 | StartRecording/StopRecording/Init/LoadProject（含耗时 ms）/SaveProject（含耗时 ms）/Auto stop/中断与错误/DeleteTrack/SetMonitorEnabled/AsyncGrow（扩容耗时）/perf:（录音期每 3s：lag/underrun/overflow/回调耗时/FIFO 深度） |
 | `DawNapi` | napi_init.cpp | `JsGetTracks` marshalling 自检（native 数量 vs 读回 length/is_array/首元素，数量变化时打印） |
 | `DawUI` | Index.ets | `refreshTracks` 列表签名（n/pages/sel/rec，变化时打印） |
+
+录音性能自检（常驻）：录音期间每 3s 输出 `DawEngine perf:` 行（wall/head/lag/underrun/overflow/mixMax/capMax/fifo），StopRecording 输出汇总；lag 应≈0、underrun 增量应为 0。
 
 真机 UI 自动化：`hdc shell uitest uiInput click/longClick <x> <y>`（**物理像素坐标**，可用 `uitest dumpLayout -p <file>` 拿组件 bounds）+ `snapshot_display` 截图。
 
@@ -78,9 +81,10 @@ domain `0x3200`，过滤：`hilog -x | grep -E "DawEngine|DawNapi|DawUI"`
 
 1. 监听 FIFO 双时钟漂移：长时间录音偶发丢帧毛刺（v1 接受；后续可加自适应重采样）。
 2. 录音中暂停即提交录音，不支持"暂停后续录"。
-3. 无音轨删除/复制、无 WAV 导出、无音符级编辑。
+3. 无音轨复制、无 WAV 导出、无音符级编辑（删除音轨已支持：长按音轨 → 音轨设置 → 删除，录音中拒绝删除）。
 4. 签名：签名构建已可在 CLI 进行（IDE 重生成签名材料后 CLI SignHap 可用，见 docs/tracking/debug签名接入与类型修复报告.md）。
 5. 端到端测试：模拟器镜像仍未下载；真机 E2E 走 `uitest uiInput` + `snapshot_display`（已验证录-停-列表链路）。
 6. ArkTS 类型以 `entry/src/main/cpp/types/libdaw_engine/Index.d.ts` 为唯一真相源，勿在 ets 内重复声明同名接口（会触发 arkts-no-structural-typing）。
 7. ArkUI `ForEach` keyGenerator 必须携带**全部影响渲染的内容**（key 不变则 itemGenerator 不重跑、子树冻结在首次快照）——2026-11-29 曾因此导致音轨列表不更新（docs/problems/已完成/录音后UI音轨列表为空.md）。动态列表新增字段时同步更新 key。
-8. 大项目加载：`LoadProject` 分块批量读取（4800 帧/块）+ `ReserveFrames` 预留，34.9MB 项目 ≈838ms；`SaveProject` 按实际大小 reserve。仍为主线程同步执行（onCreate/onBackground），项目达数百 MB 后需评估异步化。
+8. 录音扩容：扩容 worker 线程三段式（冻结前缀→无锁大拷贝→持 recMutex_ 补尾+resize 后 swap），余量 <10s 触发每次 +60s，大拷贝不进音频回调；真机 144.8s 录音 lag 恒定 27~44ms、underrun=0。录音中退后台 SaveProject 会短暂阻塞采集（与 v1 一致）。录音活动期（含扩容在途）`DeleteTrack`/`LoadProject` 拒绝执行。
+9. 大项目加载：`LoadProject` 分块批量读取（4800 帧/块）+ `ReserveFrames` 预留，34.9MB 项目 ≈838ms；`SaveProject` 按实际大小 reserve。仍为主线程同步执行（onCreate/onBackground），项目达数百 MB 后需评估异步化。

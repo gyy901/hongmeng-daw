@@ -409,6 +409,20 @@ napi_value JsSetMetronome(napi_env env, napi_callback_info info) {
     return nullptr;
 }
 
+napi_value JsSetMonitorEnabled(napi_env env, napi_callback_info info) {
+    Engine::Instance().SetMonitorEnabled(GetBoolArg(env, info, 0));
+    return nullptr;
+}
+
+napi_value JsGetMonitorEnabled(napi_env env, napi_callback_info info) {
+    return MakeBool(env, Engine::Instance().MonitorEnabled());
+}
+
+napi_value JsDeleteTrack(napi_env env, napi_callback_info info) {
+    int32_t id = GetInt32Arg(env, info, 0, -1);
+    return MakeBool(env, Engine::Instance().DeleteTrack(id));
+}
+
 napi_value JsSaveProject(napi_env env, napi_callback_info info) {
     return MakeBool(env, Engine::Instance().SaveProject());
 }
@@ -439,6 +453,9 @@ napi_property_descriptor g_props[] = {
     DECLARE_NAPI_FUNCTION("setTrackLoop", JsSetTrackLoop),
     DECLARE_NAPI_FUNCTION("setEffect", JsSetEffect),
     DECLARE_NAPI_FUNCTION("setMetronome", JsSetMetronome),
+    DECLARE_NAPI_FUNCTION("setMonitorEnabled", JsSetMonitorEnabled),
+    DECLARE_NAPI_FUNCTION("getMonitorEnabled", JsGetMonitorEnabled),
+    DECLARE_NAPI_FUNCTION("deleteTrack", JsDeleteTrack),
     DECLARE_NAPI_FUNCTION("saveProject", JsSaveProject),
     DECLARE_NAPI_FUNCTION("loadProject", JsLoadProject),
     DECLARE_NAPI_FUNCTION("getLastError", JsGetLastError),

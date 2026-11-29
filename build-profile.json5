@@ -1,14 +1,29 @@
 {
   "app": {
-    "signingConfigs": [],
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "/Users/yuyanggao/.ohos/config/default_hongmeng-daw_1MEnHTmm_Rc0x2qBUpu9bczx02bSHpBnAbnPtO5--pY=.cer",
+          "keyAlias": "debugKey",
+          "keyPassword": "0000001B40CF6CE3F53C49B81C20A6E6B35784282898DC399EB9578FE6AA1EEC29D327A5457775E86024CB",
+          "profile": "/Users/yuyanggao/.ohos/config/default_hongmeng-daw_1MEnHTmm_Rc0x2qBUpu9bczx02bSHpBnAbnPtO5--pY=.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "/Users/yuyanggao/.ohos/config/default_hongmeng-daw_1MEnHTmm_Rc0x2qBUpu9bczx02bSHpBnAbnPtO5--pY=.p12",
+          "storePassword": "0000001B5F8383E571B5E3495A3B6F634B5D24F5D0CAEBB68491B8802B0D6E0682E67534E5E127FB41F0EC"
+        }
+      }
+    ],
     "products": [
       {
         "name": "default",
-        "compileSdkVersion": "26.0.1",
-        "compatibleSdkVersion": "26.0.1",
-        "targetSdkVersion": "26.0.1",
+        "compileSdkVersion": "26.0.0",
+        "compatibleSdkVersion": "26.0.0",
+        "targetSdkVersion": "26.0.0",
         "runtimeOS": "HarmonyOS",
-        "bundleName": "com.daw.multitrack",
+        "bundleName": "com.gyy.daw",
+        "signingConfig": "default",
         "vendor": "daw",
         "versionCode": 1000000,
         "versionName": "1.0.0",
@@ -17,7 +32,10 @@
             "path": "./entry/src/main/cpp/CMakeLists.txt",
             "arguments": [],
             "cppFlags": "",
-            "abiFilters": ["arm64-v8a", "x86_64"]
+            "abiFilters": [
+              "arm64-v8a",
+              "x86_64"
+            ]
           }
         }
       }
@@ -38,7 +56,9 @@
       "targets": [
         {
           "name": "default",
-          "applyToProducts": ["default"]
+          "applyToProducts": [
+            "default"
+          ]
         }
       ]
     }
