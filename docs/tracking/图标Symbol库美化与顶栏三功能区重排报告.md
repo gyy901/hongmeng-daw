@@ -32,7 +32,15 @@
 
 - **CLI 编译+签名通过**：`hvigorw assembleHap`（增量，BUILD SUCCESSFUL 7s），产物 `entry/build/default/outputs/default/entry-default-signed.hap`（3.3M）。所有 `sys.symbol.*` 引用编译期校验通过；仅剩既有 deprecated 警告（showToast/pushUrl/back/audio，与本次改动无关）。
 - 备注：README §构建 中"CLI 无法签名"的表述与本次 macOS CLI 实测不符（本次 CLI 直接产出 signed 包）；该结论源自 Windows 环境的历史问题（docs/problems/已完成/HAP签名结论-CLI走IDE.md），暂不改写该节，待真机验证签名包可安装后再定。
-- **真机验收未做**（设备未连接），验收清单在计划文档第七节（状态图标四态切换/着色、组胶囊居中、四主题换色、走带手势不回归等）。
+- **真机 E2E 全项通过（ADL-AL00U / HarmonyOS 7.0.0.111，hdc install -r 安装签名包成功）**，uitest 驱动 + snapshot_display 截图逐项核对：
+  - 顶栏：无"多轨录音DAW"字样；状态图标四态全部正确——停止=`stop_circle` 灰 / 播放=`play_fill`+文字蓝 / 暂停=`pause_fill`+文字蓝 / 录音=`record_circle`+文字红；组胶囊严格居中且随滑动 跟随 1/2→2/2；齿轮进入设置页。
+  - 走带：三态图标正确（白 play_fill/pause_fill on 主题色圆、红 stop_circle_fill on 卡底+红边）；跳开头播放中点击→位置归零；节拍器开关形状+颜色双信号（music 灰↔music_fill 蓝）；长按 BPM 弹窗 minus/plus 正常。
+  - 录音流：长按→录音态（顶栏红 record_circle、走带红 stop、状态栏黄麦亮起）→停止提交新轨（音轨13 39.7s 入列）；倒计时覆盖层（"即将开始录音/倒数/点按任意处取消"）出现且点按取消成功、取消后状态还原"已暂停"。
+  - 图标细节：空轨位 plus+虚线框、循环水印 repeat+文字（0.28 透明度）、M/S 徽标、REC 均正常。
+  - 四套主题换色：晨雾白（浅）/深空黑/暗夜紫/森林绿 主页+设置页截图全部正确，checkmark/齿轮/步进/麦克风等 fontColor 直通主题色（深色下 checkmark 裁剪放大复核为主题蓝）。
+  - hilog：`DawUI` 日志正常（refreshTracks n=6 pages=2），无 error/fault/crash 记录。
+  - 测试后已还原用户配置（主题晨雾白、倒计时 0）；测试录音产物（音轨13/14）保留在设备上与历史测试轨一致。
+- **开发者手动核对确认测试通过**（2026-11-29）。计划文档移入 docs/plan/已完成/。
 
 ## 五、产物上传
 
@@ -40,6 +48,5 @@
 
 ## 六、下一步
 
-1. 用户真机验收（按计划文档第七节清单）；验收通过后计划文档移入 已完成/，如个别 Symbol 图标观感不佳（如 `record_circle`/`dot` 尺寸观感、`music` 表意）再按方案 C 兜底手写 SVG 或换符号。
-2. 恢复凭证后补传 R2。
-3. 可选增强：SymbolGlyph 状态切换动画（`SymbolGlyphModifier` + effect），本次未启用。
+1. 恢复凭证（testkey.md / `CLOUDFLARE_R2_*` 环境变量）后补传 R2：`node tools/upload_r2.js entry/build/default/outputs/default/entry-default-signed.hap <key>`。
+2. 可选增强：SymbolGlyph 状态切换动画（`SymbolGlyphModifier` + effect），本次未启用。

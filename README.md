@@ -30,7 +30,17 @@ set DEVECO_SDK_HOME=C:\Program Files\Huawei\DevEco Studio\sdk
 # 产物：entry/build/default/outputs/default/entry-default-unsigned.hap
 ```
 
-安装调试需要签名（DevEco > File > Project Structure > Signing Configs > 自动签名，需华为账号）。**签名构建请在 DevEco IDE 内 Run/Build**——CLI（hvigor）无法解密 IDE 私有加密的签名密码，属设计使然；模拟器安装 unsigned 包则可以直接 `hdc install`。详见 `docs/problems/已完成/HAP签名结论-CLI走IDE.md`。
+安装调试需要签名（DevEco > File > Project Structure > Signing Configs > 自动签名，需华为账号）。macOS 下用 DevEco 自带工具链的 CLI（hvigor）实测可直接产出 signed 包并 `hdc install`（2026-11-29 验证）：
+
+```bash
+export DEVECO_SDK_HOME=/Applications/DevEco-Studio.app/Contents/sdk
+/Applications/DevEco-Studio.app/Contents/tools/node/bin/node \
+  /Applications/DevEco-Studio.app/Contents/tools/hvigor/bin/hvigorw.js --mode module -p product=default assembleHap --no-daemon
+# 产物：entry/build/default/outputs/default/entry-default-signed.hap
+hdc install -r entry/build/default/outputs/default/entry-default-signed.hap
+```
+
+Windows 环境曾有 CLI 无法解密 IDE 私有加密签名密码的问题（详见 `docs/problems/已完成/HAP签名结论-CLI走IDE.md`），此时签名构建请在 DevEco IDE 内 Run/Build；模拟器安装 unsigned 包则可以直接 `hdc install`。
 
 ## 目录
 
