@@ -75,7 +75,7 @@ domain `0x3200`，过滤：`hilog -x | grep -E "DawEngine|DawNapi|DawUI"`
 
 录音性能自检（常驻）：录音期间每 3s 输出 `DawEngine perf:` 行（wall/head/lag/underrun/overflow/mixMax/capMax/fifo），StopRecording 输出汇总；lag 应≈0、underrun 增量应为 0。
 
-真机 UI 自动化：`hdc shell uitest uiInput click/longClick <x> <y>`（**物理像素坐标**，可用 `uitest dumpLayout -p <file>` 拿组件 bounds）+ `snapshot_display` 截图。
+真机 UI 自动化：`hdc shell uitest uiInput click/longClick <x> <y>`（**物理像素坐标**，可用 `uitest dumpLayout -p <file>` 拿组件 bounds）+ `snapshot_display` 截图。注意：①坐标须用**全分辨率截图裁剪校准**（缩放图估算会偏 85px 量级）；②双击用 `uinput -T -d x y -u x y -i 150 -d x y -u x y`（间隔可控 150~230ms）——`uitest uiInput doubleClick` 实测间隔 307ms 会超出应用的 280ms 双击窗口，并行注入会丢事件。
 
 ## 已知限制 / 后续规划
 
@@ -85,6 +85,6 @@ domain `0x3200`，过滤：`hilog -x | grep -E "DawEngine|DawNapi|DawUI"`
 4. 签名：签名构建已可在 CLI 进行（IDE 重生成签名材料后 CLI SignHap 可用，见 docs/tracking/debug签名接入与类型修复报告.md）。
 5. 端到端测试：模拟器镜像仍未下载；真机 E2E 走 `uitest uiInput` + `snapshot_display`（已验证录-停-列表链路）。
 6. ArkTS 类型以 `entry/src/main/cpp/types/libdaw_engine/Index.d.ts` 为唯一真相源，勿在 ets 内重复声明同名接口（会触发 arkts-no-structural-typing）。
-7. ArkUI `ForEach` keyGenerator 必须携带**全部影响渲染的内容**（key 不变则 itemGenerator 不重跑、子树冻结在首次快照）——2026-11-29 曾因此导致音轨列表不更新（docs/problems/已完成/录音后UI音轨列表为空.md）。动态列表新增字段时同步更新 key。
+7. 音轨列表数据流（2026-11-29 定稿）：`TrackVM`（`@ObservedV2`+`@Trace`，`model/TrackVM.ets`）承载音轨 UI 状态，`syncVMs` 按 id 就地同步引擎 `TrackInfo`（对象引用稳定）；ForEach key 只含稳定身份（卡 `t${id}`、页 `page${pi}_${成员签名}`），属性/选中/录音态经 `@Trace` 直通通知对应卡片，**不拼进 key、不整页重建**。历史教训（docs/problems/已完成/录音后UI音轨列表为空.md）：V1 下普通 interface 数组无逐项观测，曾先后出现"key 恒定致 UI 冻结"与"全量签名拼 key 致整页重建"两个极端，均已被 V2 观测方案取代；新增音轨渲染字段时加到 TrackVM（@Trace）+ `syncFrom`，勿再往 key 里拼。Mute/Solo 在引擎层互斥（`SetTrackMute(true)` 联动清 Solo，反之亦然；`LoadProject` 双亮 flag 归一化保留 Mute）。
 8. 录音扩容：扩容 worker 线程三段式（冻结前缀→无锁大拷贝→持 recMutex_ 补尾+resize 后 swap），余量 <10s 触发每次 +60s，大拷贝不进音频回调；真机 144.8s 录音 lag 恒定 27~44ms、underrun=0。录音中退后台 SaveProject 会短暂阻塞采集（与 v1 一致）。录音活动期（含扩容在途）`DeleteTrack`/`LoadProject` 拒绝执行。
 9. 大项目加载：`LoadProject` 分块批量读取（4800 帧/块）+ `ReserveFrames` 预留，34.9MB 项目 ≈838ms；`SaveProject` 按实际大小 reserve。仍为主线程同步执行（onCreate/onBackground），项目达数百 MB 后需评估异步化。
