@@ -28,3 +28,7 @@ DevEco「自动签名」已成功执行（AGC 调试证书 + profile 已申请�
 - 若 DevEco 重启过（IDE 进程更换），旧 p12 的密码即失联；届时在 IDE 里重新跑一次自动签名（会删除旧证书/重新生成材料）即可自愈。
 - `build-profile.json5` 中不要手工写 `"signingConfig": "default"` 引用 `.sign/sign-config.json5`：CLI 构建会在 SignHap 阶段解密失败而中断（本轮已回退）；IDE 构建走 overrides 参数不受影响。
 - `.sign/sign-config.json5` 含加密密码（仅本机可解），不应提交仓库（已在 .gitignore）。
+
+## 后续更新（2026-11-29 下午）：CLI 签名已可用，本结论失效
+
+IDE 重新执行自动签名后，材料变为 `~/.ohos/config/default_hongmeng-daw_*.p12/.p7b/.cer`，签名配置（含 IDE 加密的 keyPassword/storePassword，`0000001B...` 前缀串）直接写入工程 `build-profile.json5` 的 `signingConfigs`。该配置下 **CLI `hvigorw assembleHap` 的 SignHap 阶段可正常解密签名**（当日连续 3 轮构建均 BUILD SUCCESSFUL，产物 `entry-default-signed.hap` 真机 `hdc install` 成功）。原文结论仅适用于旧的 `.sign/sign-config.json5` 材料。注意：`build-profile.json5` 内含签名材料路径与加密密码，未提交仓库。

@@ -2,11 +2,19 @@
 #include <cstring>
 #include <string>
 
+#include <hilog/log.h>
+
 #include "napi/native_api.h"
 
 #include "engine/daw_engine.h"
 #include "engine/effects.h"
 #include "types.h"
+
+#undef LOG_DOMAIN
+#undef LOG_TAG
+#define LOG_DOMAIN 0x3200
+#define LOG_TAG "DawNapi"
+#define NAPI_LOG(...) OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, __VA_ARGS__)
 
 // 本 SDK 头文件未提供该便捷宏，此处自行定义
 #ifndef DECLARE_NAPI_FUNCTION
@@ -236,10 +244,45 @@ napi_value JsGetState(napi_env env, napi_callback_info info) {
     return out;
 }
 
+// 调试：音轨数量变化时，对即将交给 ArkTS 的数组做一次读回自检
+// （与 DawEngine 同 domain；过滤：hilog | grep -E "DawEngine|DawNapi|DawUI"）
+void LogTracksSelfCheck(napi_env env, size_t nativeCount, napi_value arr) {
+    static size_t lastCount = static_cast<size_t>(-1);
+    if (nativeCount == lastCount) {
+        return;
+    }
+    lastCount = nativeCount;
+    uint32_t len = 0;
+    const napi_status stLen = napi_get_array_length(env, arr, &len);
+    bool isArray = false;
+    napi_is_array(env, arr, &isArray);
+    int32_t firstId = -1;
+    napi_valuetype firstType = napi_undefined;
+    if (nativeCount > 0) {
+        napi_value first = nullptr;
+        if (napi_get_element(env, arr, 0, &first) == napi_ok) {
+            napi_typeof(env, first, &firstType);
+            napi_value idVal = nullptr;
+            if (napi_get_named_property(env, first, "id", &idVal) == napi_ok) {
+                napi_get_value_int32(env, idVal, &firstId);
+            }
+        }
+    }
+    NAPI_LOG("JsGetTracks self-check: native=%{public}zu readback_len=%{public}u "
+             "(status=%{public}d) is_array=%{public}d first_type=%{public}d first_id=%{public}d",
+             nativeCount, len, static_cast<int>(stLen), isArray ? 1 : 0,
+             static_cast<int>(firstType), firstId);
+}
+
 napi_value JsGetTracks(napi_env env, napi_callback_info info) {
     std::vector<TrackMeta> tracks = Engine::Instance().GetTracks();
-    napi_value arr;
-    napi_create_array_with_length(env, tracks.size(), &arr);
+    napi_value arr = nullptr;
+    if (napi_create_array_with_length(env, tracks.size(), &arr) != napi_ok || arr == nullptr) {
+        NAPI_LOG("JsGetTracks: create_array failed n=%{public}zu", tracks.size());
+        napi_value empty = nullptr;
+        napi_create_array(env, &empty);
+        return empty;
+    }
     for (size_t i = 0; i < tracks.size(); ++i) {
         const TrackMeta& m = tracks[i];
         napi_value obj;
@@ -304,8 +347,11 @@ napi_value JsGetTracks(napi_env env, napi_callback_info info) {
         napi_set_named_property(env, fx, "reverb", sub);
         napi_set_named_property(env, obj, "fx", fx);
 
-        napi_set_element(env, arr, i, obj);
+        if (napi_set_element(env, arr, static_cast<uint32_t>(i), obj) != napi_ok) {
+            NAPI_LOG("JsGetTracks: set_element failed i=%{public}zu", i);
+        }
     }
+    LogTracksSelfCheck(env, tracks.size(), arr);
     return arr;
 }
 

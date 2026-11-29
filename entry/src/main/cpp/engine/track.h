@@ -38,6 +38,8 @@ public:
 
     // 追加一帧（交错立体声输入）
     void AppendInterleaved(const float* interleaved, int64_t frames);
+    // 预留 frames 帧容量（项目加载前调用，避免向量反复重分配）
+    void ReserveFrames(int64_t frames);
     // 清空并在开头补静音到 headFrames（重录/新轨对齐播放头用）
     void ClearAndPad(int64_t headFrames);
     // 读取一帧（播放线程）：idx 越界时按播放模式返回

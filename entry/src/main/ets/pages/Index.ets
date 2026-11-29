@@ -2,6 +2,7 @@
 import { router } from '@kit.ArkUI';
 import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 
 import { daw } from '../utils/DawEngine';
 import {
@@ -14,6 +15,10 @@ import { AppSettings } from '../model/Settings';
 import { BpmDialog } from './BpmDialog';
 
 const MIC_PERMISSIONS: Permissions[] = ['ohos.permission.MICROPHONE'];
+
+// 调试日志：与原生引擎同 domain，一并过滤：hilog | grep -E "DawEngine|DawNapi|DawUI"
+const LOG_DOMAIN: number = 0x3200;
+const LOG_TAG: string = 'DawUI';
 
 // 音轨槽位：TrackInfo 或 null（空位）
 type TrackSlot = TrackInfo | null;
@@ -306,6 +311,7 @@ struct Index {
 
   private pollTimerId: number = -1;
   private trackPollCount: number = 0;
+  private lastTracksSig: string = '';
   private countdownTimerId: number = -1;
   private lastTapTime: number = 0;
   private lastTapTrackId: number = -1;
@@ -356,7 +362,12 @@ struct Index {
   tick(): void {
     const st: TransportStateInfo = daw.getState();
     this.playState = st.state;
-    this.recordingTrackId = st.recordingTrackId;
+    if (this.recordingTrackId !== st.recordingTrackId) {
+      // 录音轨变化（开始/结束）：REC 标记与边框由音轨卡片 key 携带，
+      // 需重建 trackPages 引用才会驱动外层 ForEach 重估 key
+      this.recordingTrackId = st.recordingTrackId;
+      this.buildPages();
+    }
     if (!this.scrubbing) {
       this.posSec = st.positionSec;
     }
@@ -370,6 +381,26 @@ struct Index {
   refreshTracks(): void {
     this.tracks = daw.getTracks();
     this.buildPages();
+    this.logTracksDebug();
+  }
+
+  // 调试：音轨列表刷新自检（签名变化时打印一次，避免每 266ms 刷屏）
+  // 过滤：hilog | grep -E "DawEngine|DawNapi|DawUI"
+  logTracksDebug(): void {
+    const n: number = this.tracks.length;
+    const pages: number = this.trackPages.length;
+    const sig: string = `${n}|${pages}|${this.selectedTrackId}|${this.recordingTrackId}`;
+    if (sig === this.lastTracksSig) {
+      return;
+    }
+    this.lastTracksSig = sig;
+    let first: string = 'none';
+    if (n > 0) {
+      first = `id=${this.tracks[0].id} dur=${this.tracks[0].durationSec.toFixed(1)}`;
+    }
+    hilog.info(LOG_DOMAIN, LOG_TAG,
+      'refreshTracks n=%{public}d pages=%{public}d sel=%{public}d rec=%{public}d first[%{public}s]',
+      n, pages, this.selectedTrackId, this.recordingTrackId, first);
   }
 
   refreshTracksNow(): void {
@@ -522,6 +553,8 @@ struct Index {
       this.singleTapTimerId = setTimeout(() => {
         this.singleTapTimerId = -1;
         this.selectedTrackId = t.id;
+        // 选中态由卡片 key 携带，重建 trackPages 引用以驱动外层 ForEach 更新
+        this.buildPages();
         promptAction.showToast({ message: '已选中音轨，长按录音键将重录此轨' });
       }, 290);
     }
@@ -737,7 +770,21 @@ struct Index {
             .padding(16)
             .width('100%')
             .height('100%')
-          }, (page: TrackSlot[], pi: number) => `page${pi}_${page.length}`)
+          }, (page: TrackSlot[], pi: number) => {
+            // 【关键】key 必须携带页面全量内容签名：
+            // 旧写法 `page${pi}_${page.length}` 恒为 page0_4（补空槽使 length 恒 4），
+            // ArkUI ForEach 的 diff 只认 key，key 不变则 itemGenerator 不重跑、
+            // 内层拿到的永远是首次创建的旧数组 —— 音轨区 UI 冻结在首次快照
+            // （表现为：录音新增轨/属性变化后列表不更新）。
+            // selected/rec 也拼入：二者变化时经 buildPages() 重建引用驱动 diff。
+            const sig: string = page.map((t: TrackSlot) => {
+              if (t === null) {
+                return 'e';
+              }
+              return `${t.id}.${t.mute ? 1 : 0}${t.solo ? 1 : 0}${t.loop ? 1 : 0}.${t.name}.${t.color}.${t.durationSec.toFixed(1)}`;
+            }).join('_');
+            return `page${pi}_${sig}_${this.selectedTrackId}_${this.recordingTrackId}`;
+          })
         }
         .indicator(false)
         .loop(false)

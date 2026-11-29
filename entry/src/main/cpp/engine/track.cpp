@@ -77,6 +77,11 @@ void Track::AppendInterleaved(const float* interleaved, int64_t frames) {
     }
 }
 
+void Track::ReserveFrames(int64_t frames) {
+    left_.reserve(static_cast<size_t>(frames));
+    right_.reserve(static_cast<size_t>(frames));
+}
+
 void Track::ClearAndPad(int64_t headFrames) {
     left_.clear();
     right_.clear();

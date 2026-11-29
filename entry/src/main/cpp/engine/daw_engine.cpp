@@ -2,6 +2,7 @@
 #include "daw_engine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -118,6 +119,12 @@ Track* FindTrackLocked(std::vector<Track*>& tracks, int32_t id) {
         }
     }
     return nullptr;
+}
+
+int64_t ElapsedMs(const std::chrono::steady_clock::time_point& start) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - start)
+        .count();
 }
 } // namespace
 
@@ -635,6 +642,7 @@ bool Engine::SaveProject() {
     std::lock_guard<std::mutex> lk(engineMutex_);
     lastError_.clear();
     ioBusy_.store(true);
+    const auto saveStart = std::chrono::steady_clock::now();
     bool ok = false;
     do {
         if (filesDir_.empty()) {
@@ -646,7 +654,12 @@ bool Engine::SaveProject() {
         std::string path = dir + "/project.dawproj";
 
         std::vector<uint8_t> out;
-        out.reserve(1 << 16);
+        // 按实际大小预留，避免 30MB+ 级向量增长反复拷贝（onBackground 主线程路径）
+        size_t totalBytes = 12; // magic + version + sampleRate
+        for (Track* t : tracks_) {
+            totalBytes += 88 + t->Name().size() + static_cast<size_t>(t->Frames()) * 8;
+        }
+        out.reserve(totalBytes);
         AppendU32(out, kProjectMagic);
         AppendU32(out, kProjectVersion);
         AppendU32(out, kSampleRate);
@@ -685,8 +698,9 @@ bool Engine::SaveProject() {
         if (!ok) {
             lastError_ = "write incomplete";
         }
-        ENGINE_LOG("SaveProject: %{public}s bytes=%{public}zu tracks=%{public}d",
-                   ok ? "ok" : "failed", out.size(), static_cast<int>(tracks_.size()));
+        ENGINE_LOG("SaveProject: %{public}s bytes=%{public}zu tracks=%{public}d ms=%{public}lld",
+                   ok ? "ok" : "failed", out.size(), static_cast<int>(tracks_.size()),
+                   ElapsedMs(saveStart));
     } while (false);
     ioBusy_.store(false);
     return ok;
@@ -700,6 +714,7 @@ bool Engine::LoadProject() {
 bool Engine::LoadProjectLocked() {
     lastError_.clear();
     ioBusy_.store(true);
+    const auto loadStart = std::chrono::steady_clock::now();
     bool ok = false;
     do {
         if (filesDir_.empty()) {
@@ -755,9 +770,18 @@ bool Engine::LoadProjectLocked() {
             t->SetEffectSettings(s);
             t->fx->ApplySettings(s);
             int64_t n = r.I64();
-            for (int64_t j = 0; j < n && r.ok; ++j) {
-                float pair[2] = {r.F32(), r.F32()};
-                t->AppendInterleaved(pair, 1);
+            // 分块读入 PCM：逐帧 364 万次 AppendInterleaved 会卡主线程超 10s
+            // （见 docs/problems/待处理/启动加载大项目主线程冻结-LIFECYCLE_TIMEOUT.md）
+            t->ReserveFrames(n);
+            constexpr int64_t kLoadChunkFrames = 4800; // 100ms @48k
+            std::vector<float> chunk(static_cast<size_t>(kLoadChunkFrames) * 2);
+            for (int64_t got = 0; got < n && r.ok; got += kLoadChunkFrames) {
+                const int64_t take = std::min(kLoadChunkFrames, n - got);
+                for (int64_t j = 0; j < take; ++j) {
+                    chunk[static_cast<size_t>(j) * 2] = r.F32();
+                    chunk[static_cast<size_t>(j) * 2 + 1] = r.F32();
+                }
+                t->AppendInterleaved(chunk.data(), take);
             }
             tracks_.push_back(t);
             if (static_cast<int32_t>(id) >= nextTrackId_) {
@@ -768,8 +792,9 @@ bool Engine::LoadProjectLocked() {
         if (!ok) {
             lastError_ = "corrupt project file";
         }
-        ENGINE_LOG("LoadProject: %{public}s tracks=%{public}d",
-                   ok ? "ok" : "failed", static_cast<int>(tracks_.size()));
+        ENGINE_LOG("LoadProject: %{public}s tracks=%{public}d ms=%{public}lld",
+                   ok ? "ok" : "failed", static_cast<int>(tracks_.size()),
+                   ElapsedMs(loadStart));
     } while (false);
     ioBusy_.store(false);
     return ok;

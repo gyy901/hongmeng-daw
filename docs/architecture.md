@@ -1,6 +1,6 @@
 # 项目架构
 
-> 本文档与代码同步维护，代码是唯一真相源头。最后更新：2026-11-29（v1.0.0）
+> 本文档与代码同步维护，代码是唯一真相源头。最后更新：2026-11-29（ForEach key 修复 + 大项目加载修复）
 
 ## 总览
 
@@ -62,11 +62,25 @@
 - C++17（`std::clamp` 等依赖）。
 - hilog 宏名是 `OH_LOG_Print`（该 SDK 无 `OH_LOG_PRINT`）；NAPI 无 `NAPI_CALL`/`DECLARE_NAPI_FUNCTION` 宏（自行定义/展开）。
 
+## 调试日志（常驻）
+
+domain `0x3200`，过滤：`hilog -x | grep -E "DawEngine|DawNapi|DawUI"`
+
+| Tag | 来源 | 内容 |
+| --- | --- | --- |
+| `DawEngine` | C++ 引擎 | StartRecording/StopRecording/Init/LoadProject（含耗时 ms）/SaveProject（含耗时 ms）/Auto stop/中断与错误 |
+| `DawNapi` | napi_init.cpp | `JsGetTracks` marshalling 自检（native 数量 vs 读回 length/is_array/首元素，数量变化时打印） |
+| `DawUI` | Index.ets | `refreshTracks` 列表签名（n/pages/sel/rec，变化时打印） |
+
+真机 UI 自动化：`hdc shell uitest uiInput click/longClick <x> <y>`（**物理像素坐标**，可用 `uitest dumpLayout -p <file>` 拿组件 bounds）+ `snapshot_display` 截图。
+
 ## 已知限制 / 后续规划
 
 1. 监听 FIFO 双时钟漂移：长时间录音偶发丢帧毛刺（v1 接受；后续可加自适应重采样）。
 2. 录音中暂停即提交录音，不支持"暂停后续录"。
 3. 无音轨删除/复制、无 WAV 导出、无音符级编辑。
-4. 签名：签名构建只能在 DevEco IDE 内进行（IDE 私有加密的签名密码 CLI 无法解密，已完整调查）；模拟器安装 unsigned 包可直接 `hdc install`。见 docs/problems/已完成/HAP签名结论-CLI走IDE.md。
-5. 端到端测试待模拟器镜像下载（见 docs/problems/待处理/模拟器镜像未下载无法E2E.md）。
+4. 签名：签名构建已可在 CLI 进行（IDE 重生成签名材料后 CLI SignHap 可用，见 docs/tracking/debug签名接入与类型修复报告.md）。
+5. 端到端测试：模拟器镜像仍未下载；真机 E2E 走 `uitest uiInput` + `snapshot_display`（已验证录-停-列表链路）。
 6. ArkTS 类型以 `entry/src/main/cpp/types/libdaw_engine/Index.d.ts` 为唯一真相源，勿在 ets 内重复声明同名接口（会触发 arkts-no-structural-typing）。
+7. ArkUI `ForEach` keyGenerator 必须携带**全部影响渲染的内容**（key 不变则 itemGenerator 不重跑、子树冻结在首次快照）——2026-11-29 曾因此导致音轨列表不更新（docs/problems/已完成/录音后UI音轨列表为空.md）。动态列表新增字段时同步更新 key。
+8. 大项目加载：`LoadProject` 分块批量读取（4800 帧/块）+ `ReserveFrames` 预留，34.9MB 项目 ≈838ms；`SaveProject` 按实际大小 reserve。仍为主线程同步执行（onCreate/onBackground），项目达数百 MB 后需评估异步化。
