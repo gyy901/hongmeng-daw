@@ -23,14 +23,21 @@ namespace {
 
 // ---------- 工具 ----------
 std::string GetStringArg(napi_env env, napi_callback_info info, size_t index) {
-    size_t argc = 0;
+    size_t argc = 8;
     napi_value args[8];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     if (argc <= index) {
         return "";
     }
+    napi_valuetype type = napi_undefined;
+    napi_typeof(env, args[index], &type);
+    if (type != napi_string) {
+        return "";
+    }
     size_t len = 0;
-    napi_get_value_string_utf8(env, args[index], nullptr, 0, &len);
+    if (napi_get_value_string_utf8(env, args[index], nullptr, 0, &len) != napi_ok) {
+        return "";
+    }
     std::string out(len, '\0');
     if (len > 0) {
         napi_get_value_string_utf8(env, args[index], &out[0], len + 1, &len);
@@ -40,40 +47,61 @@ std::string GetStringArg(napi_env env, napi_callback_info info, size_t index) {
 
 int32_t GetInt32Arg(napi_env env, napi_callback_info info, size_t index,
                     int32_t defVal = 0) {
-    size_t argc = 0;
+    size_t argc = 8;
     napi_value args[8];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     if (argc <= index) {
         return defVal;
     }
+    napi_valuetype type = napi_undefined;
+    napi_typeof(env, args[index], &type);
+    if (type != napi_number) {
+        return defVal;
+    }
     int32_t v = defVal;
-    napi_get_value_int32(env, args[index], &v);
+    if (napi_get_value_int32(env, args[index], &v) != napi_ok) {
+        return defVal;
+    }
     return v;
 }
 
 double GetDoubleArg(napi_env env, napi_callback_info info, size_t index,
                     double defVal = 0.0) {
-    size_t argc = 0;
+    size_t argc = 8;
     napi_value args[8];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     if (argc <= index) {
         return defVal;
     }
+    napi_valuetype type = napi_undefined;
+    napi_typeof(env, args[index], &type);
+    if (type != napi_number) {
+        return defVal;
+    }
     double v = defVal;
-    napi_get_value_double(env, args[index], &v);
+    if (napi_get_value_double(env, args[index], &v) != napi_ok) {
+        return defVal;
+    }
     return v;
 }
 
 bool GetBoolArg(napi_env env, napi_callback_info info, size_t index,
                 bool defVal = false) {
-    size_t argc = 0;
+    size_t argc = 8;
     napi_value args[8];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     if (argc <= index) {
         return defVal;
     }
+    napi_valuetype type = napi_undefined;
+    napi_typeof(env, args[index], &type);
+    if (type != napi_boolean) {
+        return defVal;
+    }
     bool v = defVal;
-    napi_get_value_bool(env, args[index], &v);
+    if (napi_get_value_bool(env, args[index], &v) != napi_ok) {
+        return defVal;
+    }
     return v;
 }
 
@@ -313,7 +341,7 @@ napi_value JsSetEffect(napi_env env, napi_callback_info info) {
     int32_t type = GetInt32Arg(env, info, 1, -1);
     bool enabled = GetBoolArg(env, info, 2);
     // 第 4 参可选：完整效果设置对象
-    size_t argc = 0;
+    size_t argc = 8;
     napi_value args[8];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     EffectSettings settings;

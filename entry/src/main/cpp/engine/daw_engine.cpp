@@ -157,13 +157,18 @@ bool Engine::Init(const std::string& filesDir) {
 }
 
 void Engine::Shutdown() {
-    std::lock_guard<std::mutex> lk(engineMutex_);
-    TeardownCapturer();
-    if (renderer_ != nullptr) {
-        OH_AudioRenderer_Stop(renderer_);
-        OH_AudioRenderer_Release(renderer_);
+    TeardownCapturer(); // 锁外：内部自管理锁
+    OH_AudioRenderer* ren = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(engineMutex_);
+        ren = renderer_;
         renderer_ = nullptr;
     }
+    if (ren != nullptr) { // 锁外 release：RenderBlock 回调需 engineMutex_
+        OH_AudioRenderer_Stop(ren);
+        OH_AudioRenderer_Release(ren);
+    }
+    std::lock_guard<std::mutex> lk(engineMutex_);
     for (Track* t : tracks_) {
         delete t->fx;
         delete t;
@@ -213,12 +218,19 @@ bool Engine::SetupCapturer() {
 }
 
 void Engine::TeardownCapturer() {
-    if (capturer_ != nullptr) {
-        OH_AudioCapturer_Stop(capturer_);
-        OH_AudioCapturer_Release(capturer_);
+    // 两阶段：持锁仅摘除（recId=-1 使回调在加锁前早退），锁外 stop/release。
+    // Release 会 join 回调线程，而回调需 engineMutex_，持锁 join 必死锁。
+    OH_AudioCapturer* cap = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(engineMutex_);
+        recordingTrackId_.store(-1);
+        cap = capturer_;
         capturer_ = nullptr;
     }
-    recordingTrackId_.store(-1);
+    if (cap != nullptr) {
+        OH_AudioCapturer_Stop(cap);
+        OH_AudioCapturer_Release(cap);
+    }
     monitorFifo_.Clear();
 }
 
@@ -251,8 +263,9 @@ bool Engine::StartRecording(int32_t trackId) {
 
     if (capturer_ == nullptr) {
         if (!SetupCapturer()) {
-            TeardownCapturer();
+            // 生成失败 capturer_ 为 null，无需 stop/release；不可持锁调 TeardownCapturer
             recordingTrackId_.store(-1);
+            monitorFifo_.Clear();
             ENGINE_LOG("StartRecording: %{public}s", lastError_.c_str());
             return false;
         }
@@ -266,12 +279,16 @@ bool Engine::StartRecording(int32_t trackId) {
 }
 
 void Engine::StopRecording() {
-    std::lock_guard<std::mutex> lk(engineMutex_);
-    if (state_.load() != TransportState::kRecording) {
-        return;
+    bool wasRecording = false;
+    {
+        std::lock_guard<std::mutex> lk(engineMutex_);
+        wasRecording = (state_.load() == TransportState::kRecording);
+        if (!wasRecording) {
+            return;
+        }
+        state_.store(TransportState::kPaused); // 录音提交后进入暂停，可短按继续播放
     }
-    TeardownCapturer();
-    state_.store(TransportState::kPaused); // 录音提交后进入暂停，可短按继续播放
+    TeardownCapturer(); // 锁外 join 回调线程
     ENGINE_LOG("StopRecording: playhead=%{public}f", playheadFrames_.load() / kSampleRate);
 }
 
@@ -286,22 +303,28 @@ void Engine::Play() {
 }
 
 void Engine::Pause() {
-    std::lock_guard<std::mutex> lk(engineMutex_);
-    TransportState st = state_.load();
-    if (st == TransportState::kRecording) {
-        TeardownCapturer(); // 录音中暂停 = 结束录音并提交
+    bool wasRecording = false;
+    {
+        std::lock_guard<std::mutex> lk(engineMutex_);
+        wasRecording = (state_.load() == TransportState::kRecording);
+        state_.store(TransportState::kPaused);
     }
-    state_.store(TransportState::kPaused);
+    if (wasRecording) {
+        TeardownCapturer(); // 录音中暂停 = 结束录音并提交；锁外 join
+    }
 }
 
 void Engine::Stop() {
-    std::lock_guard<std::mutex> lk(engineMutex_);
-    TransportState st = state_.load();
-    if (st == TransportState::kRecording) {
-        TeardownCapturer();
+    bool wasRecording = false;
+    {
+        std::lock_guard<std::mutex> lk(engineMutex_);
+        wasRecording = (state_.load() == TransportState::kRecording);
+        playheadFrames_.store(0.0);
+        state_.store(TransportState::kStopped);
     }
-    playheadFrames_.store(0.0);
-    state_.store(TransportState::kStopped);
+    if (wasRecording) {
+        TeardownCapturer(); // 锁外 join
+    }
 }
 
 void Engine::Seek(double sec) {
