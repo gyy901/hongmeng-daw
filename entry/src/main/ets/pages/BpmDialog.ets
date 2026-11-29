@@ -21,11 +21,13 @@ export struct BpmDialog {
         .margin({ bottom: 8 })
 
       Row({ space: 16 }) {
-        Button('－')
+        Button() {
+          SymbolGlyph($r('sys.symbol.minus'))
+            .fontSize(20)
+            .fontColor([this.themeText])
+        }
           .width(48).height(48)
           .backgroundColor(this.themeCard)
-          .fontColor(this.themeText)
-          .fontSize(22)
           .onClick(() => {
             this.bpmValue = Math.max(40, this.bpmValue - 1);
           })
@@ -34,11 +36,13 @@ export struct BpmDialog {
           .fontColor(this.themePrimary)
           .width(90)
           .textAlign(TextAlign.Center)
-        Button('＋')
+        Button() {
+          SymbolGlyph($r('sys.symbol.plus'))
+            .fontSize(20)
+            .fontColor([this.themeText])
+        }
           .width(48).height(48)
           .backgroundColor(this.themeCard)
-          .fontColor(this.themeText)
-          .fontSize(22)
           .onClick(() => {
             this.bpmValue = Math.min(300, this.bpmValue + 1);
           })

@@ -714,7 +714,9 @@ struct Index {
   TrackCard(t: TrackSlot, slotIndex: number) {
     if (t === null) {
       Column() {
-        Text('＋').fontSize(30).fontColor(this.themeSubText)
+        SymbolGlyph($r('sys.symbol.plus'))
+          .fontSize(30)
+          .fontColor([this.themeSubText])
         Text('空音轨').fontSize(12).fontColor(this.themeSubText)
         Text('点按选中空轨位').fontSize(10).fontColor(this.themeSubText)
           .margin({ top: 2 })
@@ -768,10 +770,16 @@ struct Index {
           }
           Blank()
           if (t.loop) {
-            Text('⟳ 循环') // 循环水印
-              .fontSize(26).fontWeight(FontWeight.Bold)
-              .fontColor(argbToString(t.color))
-              .opacity(0.28)
+            // 循环水印（Symbol repeat 图标 + 文字）
+            Row({ space: 3 }) {
+              SymbolGlyph($r('sys.symbol.repeat'))
+                .fontSize(20)
+                .fontColor([argbToString(t.color)])
+              Text('循环')
+                .fontSize(24).fontWeight(FontWeight.Bold)
+                .fontColor(argbToString(t.color))
+            }
+            .opacity(0.28)
           }
           if (t.recording) {
             Text('● REC')
@@ -812,11 +820,17 @@ struct Index {
   TransportButton() {
     Column() {
       if (this.playState === STATE_RECORDING) {
-        Text('■').fontSize(34).fontColor(this.themeRecord)
+        SymbolGlyph($r('sys.symbol.stop_circle_fill'))
+          .fontSize(32)
+          .fontColor([this.themeRecord])
       } else if (this.playState === STATE_PLAYING) {
-        Text('⏸').fontSize(30).fontColor(this.themePrimary)
+        SymbolGlyph($r('sys.symbol.pause_fill'))
+          .fontSize(32)
+          .fontColor(['#FFFFFF'])
       } else {
-        Text('▶').fontSize(30).fontColor(this.themePrimary)
+        SymbolGlyph($r('sys.symbol.play_fill'))
+          .fontSize(32)
+          .fontColor(['#FFFFFF'])
       }
     }
     .width(76).height(76).borderRadius(38)
@@ -875,23 +889,44 @@ struct Index {
   build() {
     Stack() {
       Column() {
-        // 顶栏
+        // 顶栏：三功能区（左=走带状态指示 / 中=当前音轨组 / 右=设置入口）。
+        // 标题"多轨录音DAW"按需求移除；左右 layoutWeight(1) 对称撑开使组胶囊严格居中。
+        // 图标统一用 HarmonyOS Symbol（SymbolGlyph），随主题换色
+        // （docs/plan/实施中/图标Symbol库美化与顶栏三功能区重排方案.md）
         Row() {
-          Text('多轨录音DAW')
-            .fontSize(18).fontWeight(FontWeight.Bold)
-            .fontColor(this.themeText)
-          Blank()
+          // ① 状态指示：图标+文字随 停止/播放/暂停/录音 切换
+          Row({ space: 6 }) {
+            SymbolGlyph(this.statusSymbol())
+              .fontSize(16)
+              .fontColor([this.statusColor()])
+            Text(this.stateLabel())
+              .fontSize(14).fontWeight(FontWeight.Medium)
+              .fontColor(this.statusColor())
+          }
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Start)
+
+          // ② 当前音轨组胶囊
           Text(`组 ${this.groupIndex + 1}/${this.trackPages.length}`)
             .fontSize(12).fontColor(this.themeSubText)
-            .margin({ right: 12 })
-          Text('⚙')
-            .fontSize(22).fontColor(this.themeText)
-            .onClick(() => {
-              router.pushUrl({ url: 'pages/SettingsPage' });
-            })
+            .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+            .borderRadius(999)
+            .backgroundColor(this.themeCard)
+
+          // ③ 设置入口（40×40 热区）
+          Row() {
+            SymbolGlyph($r('sys.symbol.gearshape'))
+              .fontSize(22)
+              .fontColor([this.themeText])
+          }
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.End)
+          .onClick(() => {
+            router.pushUrl({ url: 'pages/SettingsPage' });
+          })
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        .padding({ left: 16, right: 12, top: 8, bottom: 8 })
 
         // 音轨区（左右滑切换组）
         Swiper() {
@@ -950,7 +985,9 @@ struct Index {
         // 走带区
         Row() {
           Column() {
-            Text('⏮').fontSize(26).fontColor(this.themeText)
+            SymbolGlyph($r('sys.symbol.backward_end_fill'))
+              .fontSize(26)
+              .fontColor([this.themeText])
             Text('开头').fontSize(10).fontColor(this.themeSubText)
           }
           .width(72)
@@ -964,8 +1001,10 @@ struct Index {
           Blank()
 
           Column() {
-            Text('🥁').fontSize(26)
-              .opacity(this.metronomeOn ? 1 : 0.4)
+            // 节拍器：开=music_fill 主题色，关=music 次要色（形状+颜色双信号）
+            SymbolGlyph(this.metronomeOn ? $r('sys.symbol.music_fill') : $r('sys.symbol.music'))
+              .fontSize(26)
+              .fontColor([this.metronomeOn ? this.themePrimary : this.themeSubText])
             Text(`${this.bpm} BPM`)
               .fontSize(10)
               .fontColor(this.metronomeOn ? this.themePrimary : this.themeSubText)
@@ -1034,5 +1073,29 @@ struct Index {
       default:
         return '停止';
     }
+  }
+
+  // 走带状态 → Symbol 图标/颜色（顶栏状态指示用）。switch 内字面量 $r，编译期可校验符号名
+  statusSymbol(): Resource {
+    switch (this.playState) {
+      case STATE_PLAYING:
+        return $r('sys.symbol.play_fill');
+      case STATE_RECORDING:
+        return $r('sys.symbol.record_circle');
+      case STATE_PAUSED:
+        return $r('sys.symbol.pause_fill');
+      default:
+        return $r('sys.symbol.stop_circle');
+    }
+  }
+
+  statusColor(): string {
+    if (this.playState === STATE_RECORDING) {
+      return this.themeRecord;
+    }
+    if (this.playState === STATE_PLAYING || this.playState === STATE_PAUSED) {
+      return this.themePrimary;
+    }
+    return this.themeSubText;
   }
 }

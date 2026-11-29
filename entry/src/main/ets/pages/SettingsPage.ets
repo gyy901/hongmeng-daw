@@ -83,12 +83,15 @@ struct SettingsPage {
     Column() {
       // 顶栏
       Row() {
-        Text('‹')
-          .fontSize(26).fontColor(this.themeText)
-          .width(44)
-          .onClick(() => {
-            router.back();
-          })
+        Row() {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(26)
+            .fontColor([this.themeText])
+        }
+        .width(44)
+        .onClick(() => {
+          router.back();
+        })
         Text('设置')
           .fontSize(18).fontWeight(FontWeight.Bold)
           .fontColor(this.themeText)
@@ -102,11 +105,13 @@ struct SettingsPage {
         Column() {
           this.sectionTitle('录音前倒计时（秒）')
           Row({ space: 16 }) {
-            Button('－')
+            Button() {
+              SymbolGlyph($r('sys.symbol.minus'))
+                .fontSize(22)
+                .fontColor([this.themeText])
+            }
               .width(52).height(52)
               .backgroundColor(this.themeCard)
-              .fontColor(this.themeText)
-              .fontSize(24)
               .onClick(() => {
                 AppSettings.setCountdown(this.countdownSec - 1);
               })
@@ -115,11 +120,13 @@ struct SettingsPage {
               .fontColor(this.themePrimary)
               .width(70)
               .textAlign(TextAlign.Center)
-            Button('＋')
+            Button() {
+              SymbolGlyph($r('sys.symbol.plus'))
+                .fontSize(22)
+                .fontColor([this.themeText])
+            }
               .width(52).height(52)
               .backgroundColor(this.themeCard)
-              .fontColor(this.themeText)
-              .fontSize(24)
               .onClick(() => {
                 AppSettings.setCountdown(this.countdownSec + 1);
               })
@@ -162,8 +169,9 @@ struct SettingsPage {
                   .margin({ left: 12 })
                   .layoutWeight(1)
                 if (this.themeIndex === i) {
-                  Text('✓')
-                    .fontSize(16).fontColor(this.themePrimary)
+                  SymbolGlyph($r('sys.symbol.checkmark'))
+                    .fontSize(16)
+                    .fontColor([this.themePrimary])
                     .fontWeight(FontWeight.Bold)
                 }
               }
@@ -184,8 +192,9 @@ struct SettingsPage {
 
           this.sectionTitle('当前连接设备（录音输入）')
           Row() {
-            Text('🎙')
+            SymbolGlyph($r('sys.symbol.mic_fill'))
               .fontSize(20)
+              .fontColor([this.themeText])
               .margin({ right: 10 })
             Text(this.deviceInfo)
               .fontSize(14).fontColor(this.themeText)
