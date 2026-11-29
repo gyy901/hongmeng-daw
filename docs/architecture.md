@@ -1,6 +1,6 @@
 # 项目架构
 
-> 本文档与代码同步维护，代码是唯一真相源头。最后更新：2026-11-28（v1.0.0）
+> 本文档与代码同步维护，代码是唯一真相源头。最后更新：2026-11-29（v1.0.0）
 
 ## 总览
 
@@ -51,7 +51,7 @@
 | `entry/src/main/resources/` | 图标/颜色/字符串/main_pages |
 | `docs/` | 计划/跟踪/问题/参考文档 |
 | `tools/upload_r2.js` | R2（S3 SigV4）上传脚本，凭证走环境变量 |
-| `build-profile.json5` | hvigor 工程配置（product: HarmonyOS 26.0.1） |
+| `build-profile.json5` | hvigor 工程配置（compile/compatible/target SDK: HarmonyOS 26.0.0） |
 | `hvigor/`, `hvigorfile.ts`, `oh-package.json5` | hvigor 6.26 / ohpm 配置 |
 
 ## 构建注意
