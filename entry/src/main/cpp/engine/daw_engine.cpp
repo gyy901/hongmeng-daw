@@ -458,6 +458,11 @@ bool Engine::SetTrackMute(int32_t id, bool mute) {
     Track* t = FindTrackLocked(tracks_, id);
     if (t == nullptr) return false;
     t->SetMute(mute);
+    // Mute/Solo 互斥（docs/plan/实施中/音轨Mute-Solo互斥与选中延迟优化方案.md）：
+    // 开 Mute 时清同轨 Solo；关 Mute 不动 Solo
+    if (mute) {
+        t->SetSolo(false);
+    }
     return true;
 }
 
@@ -466,6 +471,10 @@ bool Engine::SetTrackSolo(int32_t id, bool solo) {
     Track* t = FindTrackLocked(tracks_, id);
     if (t == nullptr) return false;
     t->SetSolo(solo);
+    // Mute/Solo 互斥：开 Solo 时清同轨 Mute；关 Solo 不动 Mute
+    if (solo) {
+        t->SetMute(false);
+    }
     return true;
 }
 
@@ -939,8 +948,15 @@ bool Engine::LoadProjectLocked() {
             uint32_t flags = r.U32();
             Track* t = new Track(static_cast<int32_t>(id), name, color);
             t->fx = new EffectChain();
-            t->SetMute((flags & 1u) != 0);
-            t->SetSolo((flags & 2u) != 0);
+            // 旧项目文件可能存有 Mute/Solo 同亮 flag；归一化为互斥，
+            // 与可听性规则（Mute 优先）一致：保留 Mute、清 Solo
+            bool mute = (flags & 1u) != 0;
+            bool solo = (flags & 2u) != 0;
+            if (mute && solo) {
+                solo = false;
+            }
+            t->SetMute(mute);
+            t->SetSolo(solo);
             t->SetPlayMode((flags & 4u) ? TrackPlayMode::kLoop : TrackPlayMode::kPlayThrough);
             EffectSettings s;
             for (int e = 0; e < kEffectTypeCount; ++e) {

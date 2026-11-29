@@ -357,7 +357,6 @@ struct Index {
   private countdownTimerId: number = -1;
   private lastTapTime: number = 0;
   private lastTapTrackId: number = -1;
-  private singleTapTimerId: number = -1;
   private longPressJustFired: boolean = false;
 
   editDialogCtl: CustomDialogController = new CustomDialogController({
@@ -580,30 +579,30 @@ struct Index {
 
   onCardClick(t: TrackInfo): void {
     const now: number = Date.now();
-    if (t.id === this.lastTapTrackId && now - this.lastTapTime < 280) {
-      // 双击：切换播放模式（循环/播完即止）
-      if (this.singleTapTimerId >= 0) {
-        clearTimeout(this.singleTapTimerId);
-        this.singleTapTimerId = -1;
-      }
+    const tapInterval: number = t.id === this.lastTapTrackId ? now - this.lastTapTime : -1;
+    if (t.id === this.lastTapTrackId && tapInterval < 280) {
+      // 双击：切换播放模式（循环/播完即止）；选中已在第一击生效，保持不变
+      hilog.info(LOG_DOMAIN, LOG_TAG,
+        'onCardClick doubleTap id=%{public}d interval=%{public}dms loop->%{public}d',
+        t.id, tapInterval, t.loop ? 0 : 1);
       this.lastTapTime = 0;
       this.lastTapTrackId = -1;
       daw.setTrackLoop(t.id, !t.loop);
       this.refreshTracksNow();
     } else {
+      // 单击立即选中。原实现 setTimeout(290ms) 等待可能的双击再选中，
+      // 是选中"不跟手"的主因（docs/plan/实施中/音轨Mute-Solo互斥与选中延迟优化方案.md）。
+      // 双击判定改由 lastTapTime 窗口独立完成：双击 = 第一击已选中 + 第二击切循环。
+      hilog.info(LOG_DOMAIN, LOG_TAG,
+        'onCardClick singleTap id=%{public}d interval=%{public}dms', t.id, tapInterval);
       this.lastTapTime = now;
       this.lastTapTrackId = t.id;
-      // 延迟执行单击选中，等待可能的第二次点击
-      if (this.singleTapTimerId >= 0) {
-        clearTimeout(this.singleTapTimerId);
-      }
-      this.singleTapTimerId = setTimeout(() => {
-        this.singleTapTimerId = -1;
+      if (this.selectedTrackId !== t.id) {
         this.selectedTrackId = t.id;
         // 选中态由卡片 key 携带，重建 trackPages 引用以驱动外层 ForEach 更新
         this.buildPages();
         promptAction.showToast({ message: '已选中音轨，长按录音键将重录此轨' });
-      }, 290);
+      }
     }
   }
 
@@ -696,8 +695,11 @@ struct Index {
       .borderRadius(16)
       .backgroundColor(this.themeCard)
       .border({
-        width: this.selectedTrackId === t.id || this.recordingTrackId === t.id ? 2 : 0,
-        color: this.recordingTrackId === t.id ? this.themeRecord : this.themePrimary,
+        // 常驻 2px 边框只切颜色（透明↔蓝/红）。ArkUI 盒模型下 border 挤占内容区，
+        // 宽度 0↔2 变化会让选中时卡片内容重排（观感"字变小"）；恒定宽度则零重排
+        width: 2,
+        color: this.recordingTrackId === t.id ? this.themeRecord :
+          (this.selectedTrackId === t.id ? this.themePrimary : Color.Transparent),
       })
       .onClick(() => {
         this.onCardClick(t);

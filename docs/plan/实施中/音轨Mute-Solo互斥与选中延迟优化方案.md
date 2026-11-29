@@ -1,8 +1,15 @@
 # 音轨 Mute/Solo 互斥与选中延迟优化方案
 
-> 状态：**待决策**（用户拍板后移入 待实施/实施中，再动代码）
+> 状态：**实施中**（用户已批准开工，按推荐路线执行）
 > 日期：2026-11-29
-> 关联：本轮只做分析与方案，不改代码。
+>
+> **决策记录**（2026-11-29，用户批复"开工"，采纳推荐项）：
+> 1. 互斥层级：**M-A 引擎层单点互斥** + LoadProject 归一化。
+> 2. 选中方案：**S-I 先行、S-II 后续**，两轮独立提交便于回退。
+> 3. 双击切循环手势保留（S-I 行为变化：双击 = 先选中 + 再切循环）。
+> 4. 选中 toast 保留，仅在选择目标变化时弹。
+>
+> 注：本文行号以实施时工作区为准（并行会话 d85d0b4 提交后代码有偏移，已同步更新）。
 
 ## 1. 问题描述与需求拆解
 
@@ -16,19 +23,19 @@
 
 ### 2.1 Mute/Solo 状态链路
 
-- UI 手势：`entry/src/main/ets/pages/Index.ets:571-580` `onCardPan`——下滑 `setTrackMute(!mute)`、上滑 `setTrackSolo(!solo)`，两个状态**完全独立切换**。
-- UI 渲染：`Index.ets:619-632` M、S 徽章是两个独立的 `if (t.mute)` / `if (t.solo)`，可同时渲染。
-- 引擎：`entry/src/main/cpp/engine/track.h:67-68` `mute_`、`solo_` 两个独立布尔，无互斥约束；`daw_engine.cpp:411-425` `SetTrackMute/SetTrackSolo` 各写各的。
-- 引擎可听性规则：`daw_engine.cpp:517-531` 混音时 **mute 优先于 solo**（`if (t->Mute()) continue;` 在 anySolo 判断之前）——即 mute+solo 同亮时该轨**无声**。
-- 序列化：`daw_engine.cpp:672` 以 flag 位 `(mute?1)|(solo?2)` 保存，`:758` 读回同样独立还原。
+- UI 手势：`entry/src/main/ets/pages/Index.ets:618-627` `onCardPan`——下滑 `setTrackMute(!mute)`、上滑 `setTrackSolo(!solo)`，两个状态**完全独立切换**。
+- UI 渲染：`Index.ets:666-680` M、S 徽章是两个独立的 `if (t.mute)` / `if (t.solo)`，可同时渲染。
+- 引擎：`entry/src/main/cpp/engine/track.h:79-80` `mute_`、`solo_` 两个独立布尔，无互斥约束；`daw_engine.cpp:456-470` `SetTrackMute/SetTrackSolo` 各写各的。
+- 引擎可听性规则：`daw_engine.cpp:598-612` 混音时 **mute 优先于 solo**（`if (t->Mute()) continue;` 在 anySolo 判断之前）——即 mute+solo 同亮时该轨**无声**。
+- 序列化：`daw_engine.cpp:851` 以 flag 位 `(mute?1)|(solo?2)` 保存，`:942-943` 读回同样独立还原。
 
 ### 2.2 选中链路
 
-- 点击处理：`Index.ets:534-561` `onCardClick`——单击进入 `setTimeout(290ms)` 等待可能的双击（双击切循环），**290ms 后才执行选中**。
-- 选中生效路径：`selectedTrackId` 赋值 → `buildPages()`（`Index.ets:556-558`）重建 `trackPages` 引用 → 外层 ForEach 重估 key。
-- key 携带选中态：外层页 key `Index.ets:786` = `page${pi}_${内容签名}_${selectedTrackId}_${recordingTrackId}`；内层卡 key `Index.ets:763` 含 mute/solo/loop/name/color/durationSec/selected/rec 全量签名。
-- 轮询：`Index.ets:348-350` 每 33ms `tick()`；`:376-378` 每 8 次（≈264ms）`getTracks()` 全量拉取 + `buildPages()` 重建引用。
-- 选中反馈：`Index.ets:558` 每次单击选中弹 toast。
+- 点击处理：`Index.ets:581-608` `onCardClick`——单击进入 `setTimeout(290ms)` 等待可能的双击（双击切循环），**290ms 后才执行选中**。
+- 选中生效路径：`selectedTrackId` 赋值 → `buildPages()`（`Index.ets:602-604`）重建 `trackPages` 引用 → 外层 ForEach 重估 key。
+- key 携带选中态：外层页 key `Index.ets:838` = `page${pi}_${内容签名}_${selectedTrackId}_${recordingTrackId}`；内层卡 key `Index.ets:815` 含 mute/solo/loop/name/color/durationSec/selected/rec 全量签名。
+- 轮询：`Index.ets:395-397` 每 33ms `tick()`；`:423-425` 每 8 次（≈264ms）`getTracks()` 全量拉取 + `buildPages()` 重建引用。
+- 选中反馈：`Index.ets:605` 每次单击选中弹 toast。
 
 ## 3. 根因分析
 
@@ -53,7 +60,7 @@
 
 ArkUI 默认盒模型等价于 CSS `border-box`：设置的 width/height 包含内容、padding 和 border，**内容区实际大小 = 组件尺寸 − border − padding**（官方通用样式文档）。因此：
 
-- 选中前 `border.width = 0`，选中后变 2（`Index.ets:651-654`）→ 卡片内容盒**四周各收缩 2px**（宽度共缩 4px、高度共缩 4px）。
+- 选中前 `border.width = 0`，选中后变 2（`Index.ets:698-700`）→ 卡片内容盒**四周各收缩 2px**（宽度共缩 4px、高度共缩 4px）。
 - 名字行可用宽度缩 4px：名字接近满行时会触发 `maxLines(1)+Ellipsis` 省略；中部 `Blank()` 弹性空间同步收紧，上下两行内容向中间"压紧"。
 - 字号（15/11fp）数值上没变，但内容盒收紧 + 2px 蓝框的视觉分隔，观感上就是"字变小/变挤"。
 
