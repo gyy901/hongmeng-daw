@@ -21,6 +21,12 @@ const MIC_PERMISSIONS: Permissions[] = ['ohos.permission.MICROPHONE'];
 const LOG_DOMAIN: number = 0x3200;
 const LOG_TAG: string = 'DawUI';
 
+// selectedTrackId 三态哨兵：-1 无选中 / -2 空轨位幻影选中 / ≥0 真实音轨 id。
+// -2 时引擎 startRecording(<0) 统一走新建音轨分支（daw_engine.cpp StartRecording），
+// 录音目标判断无需任何幻影分支映射（docs/plan/已完成/音轨再点取消选中与空轨位新建音轨方案.md）
+const SELECT_NONE: number = -1;
+const SELECT_NEW_TRACK: number = -2;
+
 // 音轨槽位：TrackVM（V2 观测视图模型）或 null（空位）
 type TrackSlot = TrackVM | null;
 
@@ -342,7 +348,8 @@ struct Index {
   @State posSec: number = 0;
   @State durationSec: number = 0;
   @State recordingTrackId: number = -1;
-  @State selectedTrackId: number = -1;
+  // 选中真相源：SELECT_NONE / SELECT_NEW_TRACK / 真实轨 id（见文件顶部哨兵常量说明）
+  @State selectedTrackId: number = SELECT_NONE;
   @State countdownRemain: number = 0;
   @State metronomeOn: boolean = false;
   @State groupIndex: number = 0;
@@ -372,8 +379,8 @@ struct Index {
         this.refreshTracksNow();
       },
       onDeleted: (): void => {
-        // 被删音轨可能是当前选中轨，清除选中并刷新列表
-        this.selectedTrackId = -1;
+        // 被删音轨可能是当前选中轨，清除选中（含空轨位 armed 态）并刷新列表
+        this.selectedTrackId = SELECT_NONE;
         this.refreshTracksNow();
       },
     }),
@@ -583,12 +590,12 @@ struct Index {
   }
 
   doStartRecord(): void {
-    // selectedTrackId >= 0 → 重录该轨；否则新轨
+    // selectedTrackId >= 0 → 重录该轨；<0（SELECT_NONE / SELECT_NEW_TRACK）→ 引擎新建音轨
     const ok: boolean = daw.startRecording(this.selectedTrackId);
     if (!ok) {
       promptAction.showToast({ message: `录音启动失败: ${daw.getLastError()}` });
     }
-    this.selectedTrackId = -1;
+    this.selectedTrackId = SELECT_NONE;
     this.refreshTracksNow();
   }
 
@@ -628,29 +635,58 @@ struct Index {
     const now: number = Date.now();
     const tapInterval: number = t.id === this.lastTapTrackId ? now - this.lastTapTime : -1;
     if (t.id === this.lastTapTrackId && tapInterval < 280) {
-      // 双击：切换播放模式（循环/播完即止）；选中已在第一击生效，保持不变
+      // 双击：切换播放模式（循环/播完即止）。选中态净不变：再点取消交互后，已选中轨的
+      // 第一击会先取消选中，此处还原，使双击 = 只切循环（原语义"选中已在第一击生效"
+      // 的对偶：未选中轨双击第一击选中，同样选中态不变）
       hilog.info(LOG_DOMAIN, LOG_TAG,
         'onCardClick doubleTap id=%{public}d interval=%{public}dms loop->%{public}d',
         t.id, tapInterval, t.loop ? 0 : 1);
       this.lastTapTime = 0;
       this.lastTapTrackId = -1;
+      if (this.selectedTrackId !== t.id) {
+        this.selectedTrackId = t.id;
+        this.syncSelectionFlags();
+      }
       daw.setTrackLoop(t.id, !t.loop);
       this.refreshTracksNow();
     } else {
-      // 单击立即选中。原实现 setTimeout(290ms) 等待可能的双击再选中，
+      // 单击立即生效。原实现 setTimeout(290ms) 等待可能的双击再选中，
       // 是选中"不跟手"的主因（docs/plan/实施中/音轨Mute-Solo互斥与选中延迟优化方案.md）。
-      // 双击判定改由 lastTapTime 窗口独立完成：双击 = 第一击已选中 + 第二击切循环。
+      // 双击判定改由 lastTapTime 窗口独立完成。
+      // 再点已选中轨 = 取消选择：双击切循环的第一击、或误触/查看性点击都会留下
+      // 选中态，此后长按录音键会重录（引擎 ClearAndPad 清空该轨）——无取消路径时
+      // 已录内容被静默覆盖（docs/plan/已完成/音轨再点取消选中与空轨位新建音轨方案.md）。
       hilog.info(LOG_DOMAIN, LOG_TAG,
         'onCardClick singleTap id=%{public}d interval=%{public}dms', t.id, tapInterval);
       this.lastTapTime = now;
       this.lastTapTrackId = t.id;
-      if (this.selectedTrackId !== t.id) {
+      if (this.selectedTrackId === t.id) {
+        this.selectedTrackId = SELECT_NONE;
+        // 取消标记镜像进 VM：该卡边框直通恢复透明，零节点重建
+        this.syncSelectionFlags();
+        promptAction.showToast({ message: '已取消选中：长按录音键将在新轨录音' });
+      } else {
         this.selectedTrackId = t.id;
-        // 选中标记镜像进 VM：新旧两张卡边框直通更新，零节点重建
+        // 选中标记镜像进 VM：新旧两张卡边框直通更新，零节点重建（同时清除空轨位 armed 态）
         this.syncSelectionFlags();
         promptAction.showToast({ message: '已选中音轨，长按录音键将重录此轨' });
       }
     }
+  }
+
+  // 空轨位点击：幻影选中/取消（selectedTrackId = SELECT_NEW_TRACK 哨兵）。
+  // 方案 B：建轨延迟到录音开始，引擎对 startRecording(<0) 统一新建音轨，零原生改动。
+  // 真实轨选中与 armed 互斥切换由同一次 selectedTrackId 赋值完成（单一真相源）
+  onEmptySlotClick(): void {
+    if (this.selectedTrackId === SELECT_NEW_TRACK) {
+      this.selectedTrackId = SELECT_NONE;
+      promptAction.showToast({ message: '已取消选中空轨位' });
+    } else {
+      this.selectedTrackId = SELECT_NEW_TRACK;
+      promptAction.showToast({ message: '已选中空轨位：长按录音键将在新轨录音' });
+    }
+    // 覆盖"真轨选中 → armed"切换时原轨边框熄灭；真轨判定对 -2 天然不匹配
+    this.syncSelectionFlags();
   }
 
   onCardLongPress(t: TrackVM): void {
@@ -680,15 +716,22 @@ struct Index {
       Column() {
         Text('＋').fontSize(30).fontColor(this.themeSubText)
         Text('空音轨').fontSize(12).fontColor(this.themeSubText)
-        Text('长按录音键在新轨录音').fontSize(10).fontColor(this.themeSubText)
+        Text('点按选中空轨位').fontSize(10).fontColor(this.themeSubText)
           .margin({ top: 2 })
       }
       .width('100%').height('100%')
       .justifyContent(FlexAlign.Center)
-      .border({ width: 1.5, color: this.themeSubText, radius: 16, style: BorderStyle.Dashed })
-      .opacity(0.55)
+      .border({
+        // 空轨位幻影选中（selectedTrackId=-2）：虚线边框点亮为主题色 + 整卡提亮。
+        // 直读 @State，V1 属性级更新（与 theme props 同机制），零节点重建
+        width: 1.5,
+        color: this.selectedTrackId === SELECT_NEW_TRACK ? this.themePrimary : this.themeSubText,
+        radius: 16,
+        style: BorderStyle.Dashed,
+      })
+      .opacity(this.selectedTrackId === SELECT_NEW_TRACK ? 1 : 0.55)
       .onClick(() => {
-        promptAction.showToast({ message: '不选中任何音轨时，长按录音键即在新轨录音' });
+        this.onEmptySlotClick();
       })
     } else {
       Column() {
