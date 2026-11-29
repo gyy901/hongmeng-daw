@@ -94,6 +94,7 @@ struct TrackEditDialog {
             this.copyFxWith((s: FxSettings) => {
               s.enabled[index] = on;
             });
+            this.applyEffect(index);
           })
       }.width('100%')
 
@@ -112,6 +113,7 @@ struct TrackEditDialog {
               .layoutWeight(1)
               .onChange((v: number, mode: SliderChangeMode) => {
                 onParam(i, v);
+                this.applyEffect(index); // 拖动过程实时生效
               })
             Text(this.fmtParam(getVal(i))).fontSize(12)
               .fontColor(this.themeSubText).width(44).textAlign(TextAlign.End)
@@ -123,14 +125,26 @@ struct TrackEditDialog {
     .padding({ top: 10, bottom: 10 })
   }
 
-  saveAll(): void {
-    daw.setTrackName(this.editTrackId, this.editName);
-    daw.setTrackColor(this.editTrackId, this.editColor);
-    for (let i = 0; i < 4; i++) {
-      daw.setEffect(this.editTrackId, i, this.editFx.enabled[i], this.editFx);
-    }
+  // 即时保存：任何修改直接进引擎生效，无取消/保存按钮（docs/plan/实施中/音轨设置
+  // 即时保存与播完自动停止后再播从头方案.md）。引擎 Setter 均为短临界区，可随
+  // onChange/拖动高频调用；onSaved → refreshTracksNow 让卡片即时同步。
+  applyName(v: string): void {
+    this.editName = v;
+    daw.setTrackName(this.editTrackId, v);
     this.onSaved();
-    this.controller.close();
+  }
+
+  applyColor(c: number): void {
+    this.editColor = c;
+    daw.setTrackColor(this.editTrackId, c);
+    this.onSaved();
+  }
+
+  // copyFxWith 已重建 editFx（整体替换保证弹窗内响应式），此处取最新值下发引擎。
+  // 滑杆拖动过程实时生效（可边拖边试听）；VM.fx 无 @Trace 观测、卡片不渲染 fx，
+  // 故不逐次 onSaved，交由 264ms 轮询同步快照
+  applyEffect(index: number): void {
+    daw.setEffect(this.editTrackId, index, this.editFx.enabled[index], this.editFx);
   }
 
   // 删除音轨：二次确认后调引擎；录音中引擎会拒绝（toast 引擎错误信息）
@@ -168,13 +182,16 @@ struct TrackEditDialog {
       Column() {
         Text('音轨设置')
           .fontSize(18).fontWeight(FontWeight.Bold)
-          .fontColor(this.themeText).margin({ bottom: 12 })
+          .fontColor(this.themeText).margin({ bottom: 4 })
+        Text('修改即生效，点击卡片外区域完成')
+          .fontSize(12).fontColor(this.themeSubText)
+          .margin({ bottom: 12 })
 
         Text('名称').fontSize(13).fontColor(this.themeSubText)
           .margin({ bottom: 4 })
         TextInput({ text: this.editName, placeholder: '音轨名称' })
           .onChange((v: string) => {
-            this.editName = v;
+            this.applyName(v); // 每键入一次即生效，卡片名实时变
           })
           .backgroundColor(this.themeCard)
           .fontColor(this.themeText)
@@ -193,7 +210,7 @@ struct TrackEditDialog {
                 color: this.themeText,
               })
               .onClick(() => {
-                this.editColor = c;
+                this.applyColor(c); // 点选即生效，卡片色实时变
               })
           }, (c: number) => `c${c}`)
         }.width('100%')
@@ -287,30 +304,13 @@ struct TrackEditDialog {
             });
           })
 
-        Row({ space: 12 }) {
-          Button('取消')
-            .layoutWeight(1)
-            .backgroundColor(this.themeCard)
-            .fontColor(this.themeText)
-            .onClick(() => {
-              this.controller.close();
-            })
-          Button('保存')
-            .layoutWeight(1)
-            .backgroundColor(this.themePrimary)
-            .fontColor('#FFFFFF')
-            .onClick(() => {
-              this.saveAll();
-            })
-        }.margin({ top: 14 })
-
         Button('删除音轨')
           .width('100%')
           .fontSize(15)
           .fontColor('#FF4D4F')
           .backgroundColor(Color.Transparent)
           .border({ width: 1, color: '#FF4D4F', radius: 24 })
-          .margin({ top: 10 })
+          .margin({ top: 14 })
           .onClick(() => {
             this.confirmDelete();
           })

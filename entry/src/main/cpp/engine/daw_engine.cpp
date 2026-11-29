@@ -348,8 +348,21 @@ void Engine::Play() {
     if (st == TransportState::kRecording) {
         return; // 录音中不响应播放键（走带由录音键控制）
     }
+    // 播完自动停止/暂停恰在末尾后再播：播放头归零从头播放。RenderBlock 到达主
+    // 时长末尾会把播放头钉在 masterDur 并转 stopped，此后不回退则首块渲染即再次
+    // 命中自动停条件，表现为"点播放没反应"。
+    // （非录音态 recordingTrackId_ 已由 TeardownCapturer 归 -1，masterDur 含全部轨）
+    const int64_t masterDur = MasterDurationFrames();
+    if (masterDur > 0 && playheadFrames_.load() >= static_cast<double>(masterDur)) {
+        playheadFrames_.store(0.0);
+        ENGINE_LOG("Play: at end, rewind to 0");
+    }
     lastClickBeat_ = -1;
     state_.store(TransportState::kPlaying);
+    // 调试取证：点播放无响应类问题的排查锚点（head/masterDur/原状态一并提供）
+    ENGINE_LOG("Play: state=%{public}d head=%{public}.2f masterDur=%{public}.2f",
+               static_cast<int>(st), playheadFrames_.load() / kSampleRate,
+               masterDur / static_cast<double>(kSampleRate));
 }
 
 void Engine::Pause() {
