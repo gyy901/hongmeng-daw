@@ -27,6 +27,13 @@ const LOG_TAG: string = 'DawUI';
 const SELECT_NONE: number = -1;
 const SELECT_NEW_TRACK: number = -2;
 
+// 走带按钮长按录音引导：阶段 / 与 LongPressGesture 共用的阈值 / 录音引导展示时长
+const GUIDE_NONE: number = 0;
+const GUIDE_HOLD: number = 1;
+const GUIDE_RECORDING: number = 2;
+const HOLD_MS: number = 550;
+const RECORD_GUIDE_MS: number = 3000;
+
 // 音轨槽位：TrackVM（V2 观测视图模型）或 null（空位）
 type TrackSlot = TrackVM | null;
 
@@ -354,6 +361,9 @@ struct Index {
   @State metronomeOn: boolean = false;
   @State groupIndex: number = 0;
   @State scrubbing: boolean = false;
+  // 走带按钮长按引导：阶段（NONE/HOLD/RECORDING）与按住进度 0..1（外圈环形进度）
+  @State guidePhase: number = GUIDE_NONE;
+  @State holdProgress: number = 0;
 
   // 编辑音轨弹窗
   @State editTrackId: number = -1;
@@ -368,6 +378,7 @@ struct Index {
   private lastTapTime: number = 0;
   private lastTapTrackId: number = -1;
   private longPressJustFired: boolean = false;
+  private recordGuideTimerId: number = -1;
 
   editDialogCtl: CustomDialogController = new CustomDialogController({
     builder: TrackEditDialog({
@@ -413,6 +424,7 @@ struct Index {
     if (this.countdownTimerId >= 0) {
       clearInterval(this.countdownTimerId);
     }
+    this.clearRecordGuideTimer();
   }
 
   tick(): void {
@@ -560,10 +572,14 @@ struct Index {
     }
     const granted: boolean = await this.ensureMicPermission();
     if (!granted) {
+      this.hideRecordGuide();
       promptAction.showToast({ message: '需要麦克风权限才能录音' });
       return;
     }
     if (this.countdownSec > 0) {
+      // 离开按住阶段：气泡收起，交给既有倒计时覆盖层做视觉引导
+      this.guidePhase = GUIDE_NONE;
+      this.holdProgress = 0;
       this.countdownRemain = this.countdownSec;
       this.countdownTimerId = setInterval(() => {
         this.countdownRemain--;
@@ -592,7 +608,10 @@ struct Index {
   doStartRecord(): void {
     // selectedTrackId >= 0 → 重录该轨；<0（SELECT_NONE / SELECT_NEW_TRACK）→ 引擎新建音轨
     const ok: boolean = daw.startRecording(this.selectedTrackId);
-    if (!ok) {
+    if (ok) {
+      this.showRecordingGuide();
+    } else {
+      this.hideRecordGuide();
       promptAction.showToast({ message: `录音启动失败: ${daw.getLastError()}` });
     }
     this.selectedTrackId = SELECT_NONE;
@@ -601,6 +620,56 @@ struct Index {
 
   // ---------------- 走带 ----------------
 
+  clearRecordGuideTimer(): void {
+    if (this.recordGuideTimerId >= 0) {
+      clearTimeout(this.recordGuideTimerId);
+      this.recordGuideTimerId = -1;
+    }
+  }
+
+  hideRecordGuide(): void {
+    this.clearRecordGuideTimer();
+    this.guidePhase = GUIDE_NONE;
+    this.holdProgress = 0;
+  }
+
+  // 按下立即出现"继续按住"气泡并启动 550ms 环形进度；抬起/取消时若仍在按住阶段则收起
+  onTransportTouch(event: TouchEvent): void {
+    if (event.type === TouchType.Down) {
+      if (this.playState === STATE_RECORDING || this.countdownRemain > 0) {
+        return;
+      }
+      this.clearRecordGuideTimer();
+      this.guidePhase = GUIDE_HOLD;
+      this.holdProgress = 0;
+      this.getUIContext().animateTo({ duration: HOLD_MS, curve: Curve.Linear }, () => {
+        this.holdProgress = 1;
+      });
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'recordGuide hold start duration=%{public}dms', HOLD_MS);
+    } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      if (this.guidePhase === GUIDE_HOLD) {
+        hilog.info(LOG_DOMAIN, LOG_TAG, 'recordGuide hold cancel event=%{public}d', event.type);
+        this.guidePhase = GUIDE_NONE;
+        this.holdProgress = 0;
+      }
+    }
+  }
+
+  // 录音真正开始后短时展示操作引导，随后自动收起；常驻录音指示（红圈/REC/顶栏）不受影响
+  showRecordingGuide(): void {
+    this.clearRecordGuideTimer();
+    this.guidePhase = GUIDE_RECORDING;
+    this.holdProgress = 0;
+    this.recordGuideTimerId = setTimeout(() => {
+      this.recordGuideTimerId = -1;
+      if (this.guidePhase === GUIDE_RECORDING) {
+        this.guidePhase = GUIDE_NONE;
+        hilog.info(LOG_DOMAIN, LOG_TAG, 'recordGuide auto hide after %{public}dms', RECORD_GUIDE_MS);
+      }
+    }, RECORD_GUIDE_MS);
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'recordGuide recording shown duration=%{public}dms', RECORD_GUIDE_MS);
+  }
+
   onTransportClick(): void {
     switch (this.playState) {
       case STATE_STOPPED:
@@ -608,6 +677,7 @@ struct Index {
         break;
       case STATE_PLAYING:
       case STATE_RECORDING:
+        this.hideRecordGuide();
         daw.pause(); // 录音中暂停 = 结束录音并提交
         break;
       case STATE_PAUSED:
@@ -816,55 +886,108 @@ struct Index {
     }
   }
 
+  // 引导图标：按住阶段麦克风，录音阶段录音圆点；switch 内字面量 $r 供编译期校验
+  guideSymbol(): Resource {
+    switch (this.guidePhase) {
+      case GUIDE_RECORDING:
+        return $r('sys.symbol.record_circle');
+      default:
+        return $r('sys.symbol.mic_fill');
+    }
+  }
+
+  // 走带按钮上方气泡：按住阶段引导继续按住，进入录音后短时引导如何停止保存
+  @Builder
+  RecordGuidePopup() {
+    Row({ space: 6 }) {
+      SymbolGlyph(this.guideSymbol())
+        .fontSize(14)
+        .fontColor(['#FFFFFF'])
+      Text(this.guidePhase === GUIDE_RECORDING ?
+        '录音中 · 点按按钮停止并保存' : '继续按住 · 开始录音')
+        .fontSize(12).fontWeight(FontWeight.Medium)
+        .fontColor('#FFFFFF')
+        .maxLines(1)
+    }
+    .padding({ left: 2, right: 2, top: 1, bottom: 1 })
+  }
+
   @Builder
   TransportButton() {
-    Column() {
-      if (this.playState === STATE_RECORDING) {
-        SymbolGlyph($r('sys.symbol.stop_circle_fill'))
-          .fontSize(32)
-          .fontColor([this.themeRecord])
-      } else if (this.playState === STATE_PLAYING) {
-        SymbolGlyph($r('sys.symbol.pause_fill'))
-          .fontSize(32)
-          .fontColor(['#FFFFFF'])
-      } else {
-        SymbolGlyph($r('sys.symbol.play_fill'))
-          .fontSize(32)
-          .fontColor(['#FFFFFF'])
+    Stack({ alignContent: Alignment.Center }) {
+      // 按住进度环：与 LongPressGesture 的 550ms 阈值同步走满，提供"还要按多久"的视觉指示
+      if (this.guidePhase === GUIDE_HOLD) {
+        Progress({ value: this.holdProgress * 100, total: 100, type: ProgressType.Ring })
+          .width(94).height(94)
+          .color(this.themeRecord)
+          .backgroundColor('rgba(142,142,147,0.35)')
+          .style({ strokeWidth: 4, enableSmoothEffect: false })
+          .hitTestBehavior(HitTestMode.None)
       }
+      Column() {
+        if (this.playState === STATE_RECORDING) {
+          SymbolGlyph($r('sys.symbol.stop_circle_fill'))
+            .fontSize(32)
+            .fontColor([this.themeRecord])
+        } else if (this.playState === STATE_PLAYING) {
+          SymbolGlyph($r('sys.symbol.pause_fill'))
+            .fontSize(32)
+            .fontColor(['#FFFFFF'])
+        } else {
+          SymbolGlyph($r('sys.symbol.play_fill'))
+            .fontSize(32)
+            .fontColor(['#FFFFFF'])
+        }
+      }
+      .width(76).height(76).borderRadius(38)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.playState === STATE_RECORDING ? this.themeCard : this.themePrimary)
+      .border({
+        width: 3,
+        color: this.playState === STATE_RECORDING ? this.themeRecord : Color.Transparent,
+      })
+      .shadow({ radius: 8, color: 'rgba(0,0,0,0.35)', offsetY: 2 })
+      .bindPopup(this.guidePhase !== GUIDE_NONE, {
+        builder: this.RecordGuidePopup,
+        placement: Placement.Top,
+        popupColor: this.themeRecord,
+        enableArrow: true,
+        autoCancel: false,
+        focusable: false,
+        mask: false,
+        radius: 18,
+        backgroundBlurStyle: BlurStyle.NONE,
+        targetSpace: 8,
+      })
+      .onTouch((event: TouchEvent) => {
+        this.onTransportTouch(event);
+      })
+      .gesture(GestureGroup(GestureMode.Exclusive,
+        LongPressGesture({ repeat: false, duration: HOLD_MS })
+          .onAction(() => {
+            this.longPressJustFired = true;
+            this.startRecordFlow();
+            // 长按抬手可能伴随一次合成 tap：只吞紧邻的一次；600ms 超时兜底复位，
+            // 否则其后第一次真实点击（如停录音）会被吞掉（真机实测 5 分钟内点停无效）
+            setTimeout(() => {
+              this.longPressJustFired = false;
+            }, 600);
+          }),
+        TapGesture()
+          .onAction(() => {
+            if (this.longPressJustFired) {
+              this.longPressJustFired = false;
+              return;
+            }
+            if (this.countdownRemain > 0) {
+              this.cancelCountdown();
+              return;
+            }
+            this.onTransportClick();
+          })
+      ))
     }
-    .width(76).height(76).borderRadius(38)
-    .justifyContent(FlexAlign.Center)
-    .backgroundColor(this.playState === STATE_RECORDING ? this.themeCard : this.themePrimary)
-    .border({
-      width: 3,
-      color: this.playState === STATE_RECORDING ? this.themeRecord : Color.Transparent,
-    })
-    .shadow({ radius: 8, color: 'rgba(0,0,0,0.35)', offsetY: 2 })
-    .gesture(GestureGroup(GestureMode.Exclusive,
-      LongPressGesture({ repeat: false, duration: 550 })
-        .onAction(() => {
-          this.longPressJustFired = true;
-          this.startRecordFlow();
-          // 长按抬手可能伴随一次合成 tap：只吞紧邻的一次；600ms 超时兜底复位，
-          // 否则其后第一次真实点击（如停录音）会被吞掉（真机实测 5 分钟内点停无效）
-          setTimeout(() => {
-            this.longPressJustFired = false;
-          }, 600);
-        }),
-      TapGesture()
-        .onAction(() => {
-          if (this.longPressJustFired) {
-            this.longPressJustFired = false;
-            return;
-          }
-          if (this.countdownRemain > 0) {
-            this.cancelCountdown();
-            return;
-          }
-          this.onTransportClick();
-        })
-    ))
+    .width(76).height(76)
   }
 
   @Builder

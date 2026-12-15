@@ -14,6 +14,6 @@
 ## 关键交互实现
 
 - 双击判定：单击先挂起 290ms，二次点击则取消单击、触发"切换播放模式"。
-- 长按与单击共存：走带/节拍器按钮用 `GestureGroup(Exclusive, LongPress, Tap)`；录音长按 550ms。
+- 长按与单击共存：走带/节拍器按钮用 `GestureGroup(Exclusive, LongPress, Tap)`；录音长按 550ms（`HOLD_MS`），`onTouch` 按下即显示 `bindPopup` 气泡（`继续按住 · 开始录音`）并用 `Progress(Ring)` + `UIContext.animateTo` 走满 550ms 环形进度；进入录音后 `showRecordingGuide()` 让气泡切换为 `录音中 · 点按按钮停止并保存` 展示 3 秒后自动收起（阶段常量 `GUIDE_NONE/GUIDE_HOLD/GUIDE_RECORDING`）。
 - 上/下滑：垂直 PanGesture，位移 >30 触发 Mute，<-30 触发 Solo。
 - 状态轮询：33ms `setInterval` 读 `daw.getState()`；音轨列表约 260ms 轮询一次（操作后立即刷新）。
